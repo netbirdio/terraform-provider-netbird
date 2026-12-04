@@ -304,16 +304,17 @@ func Test_accountTerraformToAPI_keepsUnmodeledSettings(t *testing.T) {
 	account := &api.Account{
 		Id: "a",
 		Settings: api.AccountSettings{
-			AgentNetworkOnly:   &enabled,
-			AutoUpdateAlways:   &enabled,
-			DashboardFeatures:  &api.AccountDashboardFeatures{AgentNetwork: &enabled},
-			EmbeddedIdpEnabled: &enabled,
-			LocalAuthDisabled:  &enabled,
-			Ipv6EnabledGroups:  &groups,
-			LocalMfaEnabled:    &enabled,
-			MetricsPushEnabled: &enabled,
-			NetworkRangeV6:     &v6Range,
-			Extra:              &api.AccountExtraSettings{},
+			AgentNetworkOnly:              &enabled,
+			AutoUpdateAlways:              &enabled,
+			DashboardFeatures:             &api.AccountDashboardFeatures{AgentNetwork: &enabled},
+			EmbeddedIdpEnabled:            &enabled,
+			LocalAuthDisabled:             &enabled,
+			Ipv6EnabledGroups:             &groups,
+			LocalMfaEnabled:               &enabled,
+			MetricsPushEnabled:            &enabled,
+			NetworkRangeV6:                &v6Range,
+			PeerHostnameCollisionRejected: &enabled,
+			Extra:                         &api.AccountExtraSettings{UserEmailMappingEnabled: &enabled},
 		},
 	}
 	data := AccountSettingsModel{
@@ -336,6 +337,8 @@ func Test_accountTerraformToAPI_keepsUnmodeledSettings(t *testing.T) {
 		"local_mfa_enabled":                out.LocalMfaEnabled,
 		"metrics_push_enabled":             out.MetricsPushEnabled,
 		"dashboard_features.agent_network": dashboardAgentNetwork(out.DashboardFeatures),
+		"peer_hostname_collision_rejected": out.PeerHostnameCollisionRejected,
+		"extra.user_email_mapping_enabled": out.Extra.UserEmailMappingEnabled,
 	} {
 		if v == nil || !*v {
 			t.Errorf("%s: expected the account's true to be kept, found %v", name, v)
@@ -361,6 +364,26 @@ func Test_accountTerraformToAPI_withoutExtra(t *testing.T) {
 
 	if out.Extra == nil || !out.Extra.PeerApprovalEnabled {
 		t.Fatalf("extra: expected peer_approval_enabled true, found %#v", out.Extra)
+	}
+}
+
+func Test_accountAPIToTerraform_withoutExtra(t *testing.T) {
+	account := &api.Account{Id: "a"}
+	var data AccountSettingsModel
+
+	if d := accountAPIToTerraform(context.Background(), account, &data); d.HasError() {
+		t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+	}
+
+	for name, v := range map[string]types.Bool{
+		"peer_approval_enabled":                  data.PeerApprovalEnabled,
+		"network_traffic_logs_enabled":           data.NetworkTrafficLogsEnabled,
+		"network_traffic_packet_counter_enabled": data.NetworkTrafficPacketCounterEnabled,
+		"user_approval_required":                 data.UserApprovalRequired,
+	} {
+		if !v.Equal(types.BoolValue(false)) {
+			t.Errorf("%s: expected false for an account without extra settings, found %s", name, v)
+		}
 	}
 }
 
