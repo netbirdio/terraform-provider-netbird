@@ -367,6 +367,26 @@ func Test_accountTerraformToAPI_withoutExtra(t *testing.T) {
 	}
 }
 
+func Test_accountAPIToTerraform_withoutExtra(t *testing.T) {
+	account := &api.Account{Id: "a"}
+	var data AccountSettingsModel
+
+	if d := accountAPIToTerraform(context.Background(), account, &data); d.HasError() {
+		t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+	}
+
+	for name, v := range map[string]types.Bool{
+		"peer_approval_enabled":                  data.PeerApprovalEnabled,
+		"network_traffic_logs_enabled":           data.NetworkTrafficLogsEnabled,
+		"network_traffic_packet_counter_enabled": data.NetworkTrafficPacketCounterEnabled,
+		"user_approval_required":                 data.UserApprovalRequired,
+	} {
+		if !v.Equal(types.BoolValue(false)) {
+			t.Errorf("%s: expected false for an account without extra settings, found %s", name, v)
+		}
+	}
+}
+
 func Test_accountByID(t *testing.T) {
 	accounts := []api.Account{{Id: "first"}, {Id: "managed"}}
 

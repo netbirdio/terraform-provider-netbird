@@ -234,8 +234,14 @@ func (r *AccountSettings) Configure(ctx context.Context, req resource.ConfigureR
 	r.client = client
 }
 
+// accountAPIToTerraform copies an API account's settings into the Terraform
+// model. A response without extra settings reads as all of them off.
 func accountAPIToTerraform(ctx context.Context, account *api.Account, data *AccountSettingsModel) diag.Diagnostics {
 	var ret diag.Diagnostics
+	var extra api.AccountExtraSettings
+	if account.Settings.Extra != nil {
+		extra = *account.Settings.Extra
+	}
 	data.Id = types.StringValue(account.Id)
 	data.JwtAllowGroups, ret = sortedStringListPointer(ctx, data.JwtAllowGroups, account.Settings.JwtAllowGroups)
 	data.JwtGroupsClaimName = types.StringPointerValue(account.Settings.JwtGroupsClaimName)
@@ -247,15 +253,15 @@ func accountAPIToTerraform(ctx context.Context, account *api.Account, data *Acco
 	data.GroupsPropagationEnabled = types.BoolPointerValue(account.Settings.GroupsPropagationEnabled)
 	data.JwtGroupsEnabled = types.BoolPointerValue(account.Settings.JwtGroupsEnabled)
 	data.RoutingPeerDnsResolutionEnabled = types.BoolPointerValue(account.Settings.RoutingPeerDnsResolutionEnabled)
-	data.PeerApprovalEnabled = types.BoolValue(account.Settings.Extra.PeerApprovalEnabled)
-	data.NetworkTrafficLogsEnabled = types.BoolValue(account.Settings.Extra.NetworkTrafficLogsEnabled)
-	data.NetworkTrafficPacketCounterEnabled = types.BoolValue(account.Settings.Extra.NetworkTrafficPacketCounterEnabled)
+	data.PeerApprovalEnabled = types.BoolValue(extra.PeerApprovalEnabled)
+	data.NetworkTrafficLogsEnabled = types.BoolValue(extra.NetworkTrafficLogsEnabled)
+	data.NetworkTrafficPacketCounterEnabled = types.BoolValue(extra.NetworkTrafficPacketCounterEnabled)
 	data.AutoUpdateVersion = types.StringPointerValue(account.Settings.AutoUpdateVersion)
 	data.DnsDomain = types.StringPointerValue(account.Settings.DnsDomain)
 	data.NetworkRange = types.StringPointerValue(account.Settings.NetworkRange)
 	data.LazyConnectionEnabled = types.BoolPointerValue(account.Settings.LazyConnectionEnabled)
-	data.UserApprovalRequired = types.BoolValue(account.Settings.Extra.UserApprovalRequired)
-	logsGroups, d := sortedStringList(ctx, data.NetworkTrafficLogsGroups, account.Settings.Extra.NetworkTrafficLogsGroups)
+	data.UserApprovalRequired = types.BoolValue(extra.UserApprovalRequired)
+	logsGroups, d := sortedStringList(ctx, data.NetworkTrafficLogsGroups, extra.NetworkTrafficLogsGroups)
 	ret.Append(d...)
 	data.NetworkTrafficLogsGroups = logsGroups
 	data.PeerExposeEnabled = types.BoolValue(account.Settings.PeerExposeEnabled)
