@@ -71,14 +71,14 @@ func (r *Group) Schema(ctx context.Context, req resource.SchemaRequest, resp *re
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"peers": schema.ListAttribute{
-				MarkdownDescription: "IDs of the peers in the group. When set, the group holds exactly these peers and any other is removed on the next apply. When left out, the peers the group has are kept, so membership can be managed elsewhere.",
+				MarkdownDescription: "IDs of the peers in the group. When set, the group holds exactly these peers and any other is removed on the next apply. When left out, the peers the group has are kept, so membership can be managed elsewhere. A list that is left out is unknown during a plan that changes the group, so it can't be used in `count` or `for_each` in that plan.",
 				ElementType:         types.StringType,
 				Computed:            true,
 				Optional:            true,
 				Validators:          []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
 			},
 			"resources": schema.ListAttribute{
-				MarkdownDescription: "IDs of the network resources in the group. When set, the group holds exactly these resources and any other is detached on the next apply. When left out, the resources the group has are kept, so they can be attached elsewhere, for example with the `groups` attribute of `netbird_network_resource`.",
+				MarkdownDescription: "IDs of the network resources in the group. When set, the group holds exactly these resources and any other is detached on the next apply. When left out, the resources the group has are kept, so they can be attached elsewhere, for example with the `groups` attribute of `netbird_network_resource`. A list that is left out is unknown during a plan that changes the group, so it can't be used in `count` or `for_each` in that plan.",
 				ElementType:         types.StringType,
 				Computed:            true,
 				Optional:            true,

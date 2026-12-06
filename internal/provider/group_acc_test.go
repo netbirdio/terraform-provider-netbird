@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
+	netbird "github.com/netbirdio/netbird/shared/management/client/rest"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
@@ -340,7 +341,7 @@ func Test_Group_Update_KeepsOutsideMembers(t *testing.T) {
 	renamed := rName + "renamed"
 	peerID := testPeerID(t, "peer1")
 	var createdID, netResourceID string
-	testDeleteNetworkResourceAfter(t, &netResourceID)
+	testDeleteGroupMembersAfter(t, &createdID, &netResourceID)
 
 	config := func(name string) string {
 		return fmt.Sprintf(`resource "netbird_group" "%s" {
@@ -380,6 +381,11 @@ func Test_Group_Update_KeepsOutsideMembers(t *testing.T) {
 				},
 			},
 			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
 				// A group can't be deleted while a resource is attached to it.
 				PreConfig: func() {
 					if err := testClient().Networks.Resources(e2eNetworkID()).Delete(context.Background(), netResourceID); err != nil {
@@ -403,7 +409,7 @@ func Test_Group_Update_ConfiguredListsReplaceOutsideMembers(t *testing.T) {
 	renamed := rName + "renamed"
 	peerID := testPeerID(t, "peer1")
 	var createdID, netResourceID string
-	testDeleteNetworkResourceAfter(t, &netResourceID)
+	testDeleteGroupMembersAfter(t, &createdID, &netResourceID)
 
 	config := func(name string) string {
 		return fmt.Sprintf(`resource "netbird_group" "%s" {
@@ -433,6 +439,11 @@ func Test_Group_Update_ConfiguredListsReplaceOutsideMembers(t *testing.T) {
 					resource.TestCheckResourceAttr(rNameFull, "resources.#", "0"),
 					testCheckGroupMembers(&createdID, renamed, 0, 0),
 				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -484,13 +495,26 @@ func testAddGroupMembers(groupID *string, name, peerID string, netResourceID *st
 	return nil
 }
 
-// testDeleteNetworkResourceAfter deletes the network resource a test created through
-// the API, if it still has one when it ends.
-func testDeleteNetworkResourceAfter(t *testing.T, id *string) {
+// testDeleteGroupMembersAfter removes what a test that failed part way leaves behind:
+// the network resource it attached through the API, and the group, which Terraform
+// can't destroy while that resource is attached.
+func testDeleteGroupMembersAfter(t *testing.T, groupID, netResourceID *string) {
 	t.Helper()
 	t.Cleanup(func() {
-		if *id != "" {
-			_ = testClient().Networks.Resources(e2eNetworkID()).Delete(context.Background(), *id)
+		if *netResourceID == "" {
+			return
+		}
+		ctx := context.Background()
+		if err := testClient().Networks.Resources(e2eNetworkID()).Delete(ctx, *netResourceID); err != nil && !netbird.IsNotFound(err) {
+			t.Errorf("delete network resource %s: %v", *netResourceID, err)
+		}
+		// Deleting a group that is already gone is a bad request, not a not found, so
+		// look first.
+		if _, err := testClient().Groups.Get(ctx, *groupID); netbird.IsNotFound(err) {
+			return
+		}
+		if err := testClient().Groups.Delete(ctx, *groupID); err != nil {
+			t.Errorf("delete group %s: %v", *groupID, err)
 		}
 	})
 }
