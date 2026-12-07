@@ -148,3 +148,28 @@ func Test_usersAPIToTerraform_absentOptionalFields(t *testing.T) {
 		t.Fatalf("Unexpected user mapping: %#v", u)
 	}
 }
+
+// Test_usersAPIToTerraform_sortsByID checks the order of the result does not depend
+// on the order the server lists users in.
+func Test_usersAPIToTerraform_sortsByID(t *testing.T) {
+	users := []api.User{{Id: "u3", Name: "c"}, {Id: "u1", Name: "a"}, {Id: "u2", Name: "b"}}
+
+	var data UsersModel
+	if d := usersAPIToTerraform(context.Background(), users, &data); d.HasError() {
+		t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+	}
+
+	var ids []string
+	data.Ids.ElementsAs(context.Background(), &ids, false)
+	if !slices.Equal(ids, []string{"u1", "u2", "u3"}) {
+		t.Fatalf("Expected ids [u1 u2 u3], found %v", ids)
+	}
+	for i, name := range []string{"a", "b", "c"} {
+		if data.Users[i].Name.ValueString() != name {
+			t.Fatalf("Expected users in the order of ids, found %q at %d", data.Users[i].Name.ValueString(), i)
+		}
+	}
+	if users[0].Id != "u3" {
+		t.Fatalf("Expected the caller's slice to keep its order, found %q first", users[0].Id)
+	}
+}

@@ -86,3 +86,28 @@ func Test_groupsAPIToTerraform(t *testing.T) {
 		t.Fatalf("Unexpected group mapping: %#v", data.Groups)
 	}
 }
+
+// Test_groupsAPIToTerraform_sortsByID checks the order of the result does not depend
+// on the order the server lists groups in.
+func Test_groupsAPIToTerraform_sortsByID(t *testing.T) {
+	groups := []api.Group{{Id: "g3", Name: "c"}, {Id: "g1", Name: "a"}, {Id: "g2", Name: "b"}}
+
+	var data GroupsModel
+	if d := groupsAPIToTerraform(context.Background(), groups, &data); d.HasError() {
+		t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+	}
+
+	var ids []string
+	data.Ids.ElementsAs(context.Background(), &ids, false)
+	if !slices.Equal(ids, []string{"g1", "g2", "g3"}) {
+		t.Fatalf("Expected ids [g1 g2 g3], found %v", ids)
+	}
+	for i, name := range []string{"a", "b", "c"} {
+		if data.Groups[i].Name.ValueString() != name {
+			t.Fatalf("Expected groups in the order of ids, found %q at %d", data.Groups[i].Name.ValueString(), i)
+		}
+	}
+	if groups[0].Id != "g3" {
+		t.Fatalf("Expected the caller's slice to keep its order, found %q first", groups[0].Id)
+	}
+}
