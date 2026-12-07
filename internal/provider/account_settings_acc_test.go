@@ -185,12 +185,17 @@ func Test_Account_PqMlkemMode(t *testing.T) {
 	}
 	modeStep := func(mode api.AccountSettingsPqMlkemMode) resource.TestStep {
 		return resource.TestStep{
-			Config: fmt.Sprintf(`resource "netbird_account_settings" "%s" {
+			Config: fmt.Sprintf(`resource "netbird_account_settings" "%[1]s" {
   jwt_groups_enabled = true
-  pq_mlkem_mode      = %q
+  pq_mlkem_mode      = %[2]q
+}
+
+data "netbird_account_settings" "%[1]s" {
+  depends_on = [netbird_account_settings.%[1]s]
 }`, rName, mode),
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttr(rNameFull, "pq_mlkem_mode", string(mode)),
+				resource.TestCheckResourceAttr("data."+rNameFull, "pq_mlkem_mode", string(mode)),
 				func(*terraform.State) error { return serverHas(mode) },
 			),
 		}
