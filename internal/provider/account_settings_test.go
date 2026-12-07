@@ -367,6 +367,55 @@ func Test_accountTerraformToAPI_withoutExtra(t *testing.T) {
 	}
 }
 
+func Test_accountTerraformToAPI_pqMlkemMode(t *testing.T) {
+	permissive, strict := api.AccountSettingsPqMlkemModePermissive, api.AccountSettingsPqMlkemModeStrict
+	cases := []struct {
+		name       string
+		current    *api.AccountSettingsPqMlkemMode
+		configured types.String
+		expected   *api.AccountSettingsPqMlkemMode
+	}{
+		{"configured", &permissive, types.StringValue("strict"), &strict},
+		{"not configured", &strict, types.StringUnknown(), nil},
+		{"null", &strict, types.StringNull(), nil},
+		{"not configured, server without the setting", nil, types.StringUnknown(), nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			account := &api.Account{Id: "a", Settings: api.AccountSettings{PqMlkemMode: c.current}}
+			out := accountTerraformToAPI(context.Background(), account, AccountSettingsModel{PqMlkemMode: c.configured})
+			expected := types.StringPointerValue((*string)(c.expected))
+			if found := types.StringPointerValue((*string)(out.Settings.PqMlkemMode)); !found.Equal(expected) {
+				t.Errorf("expected %s, found %s", expected, found)
+			}
+		})
+	}
+}
+
+func Test_accountAPIToTerraform_pqMlkemMode(t *testing.T) {
+	strict := api.AccountSettingsPqMlkemModeStrict
+	for _, c := range []struct {
+		name     string
+		mode     *api.AccountSettingsPqMlkemMode
+		expected types.String
+	}{
+		{"reported", &strict, types.StringValue("strict")},
+		{"server without the setting", nil, types.StringNull()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Unknown is what an apply starts from when the mode is not configured.
+			data := AccountSettingsModel{PqMlkemMode: types.StringUnknown()}
+			account := &api.Account{Id: "a", Settings: api.AccountSettings{PqMlkemMode: c.mode}}
+			if d := accountAPIToTerraform(context.Background(), account, &data); d.HasError() {
+				t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+			}
+			if !data.PqMlkemMode.Equal(c.expected) {
+				t.Errorf("expected %s, found %s", c.expected, data.PqMlkemMode)
+			}
+		})
+	}
+}
+
 func Test_accountAPIToTerraform_withoutExtra(t *testing.T) {
 	account := &api.Account{Id: "a"}
 	var data AccountSettingsModel

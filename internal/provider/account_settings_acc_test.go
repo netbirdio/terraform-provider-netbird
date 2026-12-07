@@ -157,6 +157,96 @@ func Test_Account_Update_KeepsUnmodeledSettings(t *testing.T) {
 	})
 }
 
+// Test_Account_PqMlkemMode applies every mode, then drops the attribute while
+// the mode changes on the server: an update to another setting must keep it.
+// Destroying the resource leaves the account's settings in place, so
+// CheckDestroy expects the last mode to still be there.
+func Test_Account_PqMlkemMode(t *testing.T) {
+	env := testE2E(t)
+	rName := "acc" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	rNameFull := "netbird_account_settings." + rName
+	original, err := testAccountSettings(env.AccountID)
+	if err != nil {
+		t.Fatalf("could not read the account's settings: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := setPqMlkemMode(env.AccountID, original.PqMlkemMode); err != nil {
+			t.Errorf("could not restore pq_mlkem_mode: %v", err)
+		}
+	})
+	serverHas := func(mode api.AccountSettingsPqMlkemMode) error {
+		settings, err := testAccountSettings(env.AccountID)
+		if err != nil {
+			return err
+		}
+		return matchPairs(map[string][]any{
+			"pq_mlkem_mode": {mode, valOr(settings.PqMlkemMode, "")},
+		})
+	}
+	modeStep := func(mode api.AccountSettingsPqMlkemMode) resource.TestStep {
+		return resource.TestStep{
+			Config: fmt.Sprintf(`resource "netbird_account_settings" "%s" {
+  jwt_groups_enabled = true
+  pq_mlkem_mode      = %q
+}`, rName, mode),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(rNameFull, "pq_mlkem_mode", string(mode)),
+				func(*terraform.State) error { return serverHas(mode) },
+			),
+		}
+	}
+	strict := api.AccountSettingsPqMlkemModeStrict
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             func(*terraform.State) error { return serverHas(strict) },
+		Steps: []resource.TestStep{
+			modeStep(api.AccountSettingsPqMlkemModeStrict),
+			modeStep(api.AccountSettingsPqMlkemModeOff),
+			modeStep(api.AccountSettingsPqMlkemModePermissive),
+			{
+				PreConfig: func() {
+					if err := setPqMlkemMode(env.AccountID, &strict); err != nil {
+						t.Fatalf("could not set pq_mlkem_mode: %v", err)
+					}
+				},
+				Config:           testAccountResourceWithJWT(rName, false),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "jwt_groups_enabled", "false"),
+					resource.TestCheckResourceAttr(rNameFull, "pq_mlkem_mode", "strict"),
+					func(*terraform.State) error { return serverHas(strict) },
+				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func Test_Account_RejectsUnknownPqMlkemMode(t *testing.T) {
+	testE2E(t)
+	rejects(t, `resource "netbird_account_settings" "test" {
+  pq_mlkem_mode = "on"
+}`, oneOf)
+}
+
+// setPqMlkemMode sets the mode through the API and keeps the other settings.
+func setPqMlkemMode(accountID string, mode *api.AccountSettingsPqMlkemMode) error {
+	settings, err := testAccountSettings(accountID)
+	if err != nil {
+		return err
+	}
+	settings.PqMlkemMode = mode
+	settings.EmbeddedIdpEnabled = nil
+	settings.LocalAuthDisabled = nil
+	_, err = testClient().Accounts.Update(context.Background(), accountID, api.AccountRequest{Settings: settings})
+	return err
+}
+
 // testAccountSettings reads the account's settings from the server, by ID.
 func testAccountSettings(accountID string) (api.AccountSettings, error) {
 	accounts, err := testClient().Accounts.List(context.Background())

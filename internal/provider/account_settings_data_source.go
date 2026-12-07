@@ -125,6 +125,10 @@ func (d *AccountSettingsDataSource) Schema(ctx context.Context, req datasource.S
 				ElementType:         types.StringType,
 				Computed:            true,
 			},
+			"pq_mlkem_mode": schema.StringAttribute{
+				MarkdownDescription: pqMlkemModeDescription,
+				Computed:            true,
+			},
 		},
 	}
 }
