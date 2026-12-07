@@ -41,8 +41,8 @@ locals {
 
 ### Read-Only
 
-- `groups` (Attributes List) Matching groups (see [below for nested schema](#nestedatt--groups))
-- `ids` (List of String) IDs of the matching groups
+- `groups` (Attributes List) Matching groups, sorted by ID (see [below for nested schema](#nestedatt--groups))
+- `ids` (List of String) IDs of the matching groups, sorted
 
 <a id="nestedatt--groups"></a>
 ### Nested Schema for `groups`

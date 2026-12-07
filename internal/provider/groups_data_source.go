@@ -6,6 +6,8 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -62,12 +64,12 @@ func (d *GroupsDataSource) Schema(ctx context.Context, req datasource.SchemaRequ
 				Validators:          []validator.String{stringvalidator.OneOf("api", "integration", "jwt")},
 			},
 			"ids": schema.ListAttribute{
-				MarkdownDescription: "IDs of the matching groups",
+				MarkdownDescription: "IDs of the matching groups, sorted",
 				ElementType:         types.StringType,
 				Computed:            true,
 			},
 			"groups": schema.ListNestedAttribute{
-				MarkdownDescription: "Matching groups",
+				MarkdownDescription: "Matching groups, sorted by ID",
 				Computed:            true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
@@ -172,6 +174,10 @@ func (d *GroupsDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 // groupsAPIToTerraform converts API groups into the Terraform groups list.
 func groupsAPIToTerraform(ctx context.Context, groups []api.Group, data *GroupsModel) diag.Diagnostics {
 	var ret diag.Diagnostics
+	// The server lists groups in no fixed order. Sorted by ID, the same groups read the
+	// same way every time, so a list built from them does not change between plans.
+	groups = slices.Clone(groups)
+	slices.SortFunc(groups, func(a, b api.Group) int { return strings.Compare(a.Id, b.Id) })
 	ids := make([]string, len(groups))
 	data.Groups = make([]GroupModel, len(groups))
 	for i := range groups {
