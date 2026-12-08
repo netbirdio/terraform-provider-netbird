@@ -35,7 +35,7 @@ var _ resource.ResourceWithImportState = &AccountSettings{}
 const pqMlkemModeDescription = "(Experimental) Minimum ML-KEM post-quantum mode for peers that support it: `off`, `permissive` or `strict`. " +
 	"A peer runs the stricter of this mode and its local setting, so `off` never turns ML-KEM off on a peer. " +
 	"`strict` blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most `permissive`. " +
-	"Requires NetBird 0.85.0 or later."
+	"`permissive` and `strict` require NetBird 0.85.0 or later."
 
 func NewAccountSettings() resource.Resource {
 	return &AccountSettings{}
@@ -287,7 +287,25 @@ func accountAPIToTerraform(ctx context.Context, account *api.Account, data *Acco
 	data.PeerExposeEnabled = types.BoolValue(account.Settings.PeerExposeEnabled)
 	data.PeerExposeGroups, d = sortedStringList(ctx, data.PeerExposeGroups, account.Settings.PeerExposeGroups)
 	ret.Append(d...)
-	data.PqMlkemMode = types.StringPointerValue((*string)(account.Settings.PqMlkemMode))
+	// A server older than 0.85.0 does not report a mode and enforces no minimum,
+	// which is what off means, so a configured off stays.
+	if account.Settings.PqMlkemMode != nil || data.PqMlkemMode.ValueString() != string(api.AccountSettingsPqMlkemModeOff) {
+		data.PqMlkemMode = types.StringPointerValue((*string)(account.Settings.PqMlkemMode))
+	}
+	return ret
+}
+
+// checkPqMlkemMode refuses a minimum mode the server cannot enforce. A server
+// without the setting saves the rest of the request and ignores the mode.
+func checkPqMlkemMode(account *api.Account, data AccountSettingsModel) diag.Diagnostics {
+	var ret diag.Diagnostics
+	switch api.AccountSettingsPqMlkemMode(data.PqMlkemMode.ValueString()) {
+	case api.AccountSettingsPqMlkemModePermissive, api.AccountSettingsPqMlkemModeStrict:
+		if account.Settings.PqMlkemMode == nil {
+			ret.AddAttributeError(path.Root("pq_mlkem_mode"), "Unsupported pq_mlkem_mode",
+				fmt.Sprintf("%q requires NetBird 0.85.0 or later: the management server does not report this setting. No settings were changed.", data.PqMlkemMode.ValueString()))
+		}
+	}
 	return ret
 }
 
@@ -366,6 +384,11 @@ func (r *AccountSettings) Create(ctx context.Context, req resource.CreateRequest
 
 	account := &accounts[0]
 
+	resp.Diagnostics.Append(checkPqMlkemMode(account, data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	updateRequest := accountTerraformToAPI(ctx, account, data)
 
 	account, err = r.client.Accounts.Update(ctx, account.Id, updateRequest)
@@ -440,6 +463,11 @@ func (r *AccountSettings) Update(ctx context.Context, req resource.UpdateRequest
 	account, err := accountByID(accounts, data.Id.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Account not found", err.Error())
+		return
+	}
+
+	resp.Diagnostics.Append(checkPqMlkemMode(account, data)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
