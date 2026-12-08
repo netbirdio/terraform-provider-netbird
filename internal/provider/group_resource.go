@@ -14,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -72,19 +71,17 @@ func (r *Group) Schema(ctx context.Context, req resource.SchemaRequest, resp *re
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"peers": schema.ListAttribute{
-				MarkdownDescription: "List of peers ids",
+				MarkdownDescription: "IDs of the peers in the group. When set, the group holds exactly these peers and any other is removed on the next apply. When left out, the peers the group has are kept, so membership can be managed elsewhere. A list that is left out is unknown during a plan that changes the group, so it can't be used in `count` or `for_each` in that plan.",
 				ElementType:         types.StringType,
 				Computed:            true,
 				Optional:            true,
-				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
 			},
 			"resources": schema.ListAttribute{
-				MarkdownDescription: "List of network resource ids",
+				MarkdownDescription: "IDs of the network resources in the group. When set, the group holds exactly these resources and any other is detached on the next apply. When left out, the resources the group has are kept, so they can be attached elsewhere, for example with the `groups` attribute of `netbird_network_resource`. A list that is left out is unknown during a plan that changes the group, so it can't be used in `count` or `for_each` in that plan.",
 				ElementType:         types.StringType,
 				Computed:            true,
 				Optional:            true,
-				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
 			},
 		},
@@ -305,9 +302,16 @@ func (r *Group) Update(ctx context.Context, req resource.UpdateRequest, resp *re
 		return
 	}
 
+	// The server replaces the whole peer list, so a plan without a value resends the
+	// group's current peers. State may be older than the group: sending it back would
+	// undo every change made elsewhere since the last refresh.
+	currentPeers := make([]string, len(currentGroup.Peers))
+	for i, p := range currentGroup.Peers {
+		currentPeers[i] = p.Id
+	}
 	groupReq := api.GroupRequest{
 		Name:      data.Name.ValueString(),
-		Peers:     stringListDefaultPointer(ctx, data.Peers, nil),
+		Peers:     stringListDefaultPointer(ctx, data.Peers, &currentPeers),
 		Resources: resources,
 	}
 

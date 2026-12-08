@@ -34,8 +34,8 @@ resource "netbird_group" "example" {
 
 ### Optional
 
-- `peers` (List of String) List of peers ids
-- `resources` (List of String) List of network resource ids
+- `peers` (List of String) IDs of the peers in the group. When set, the group holds exactly these peers and any other is removed on the next apply. When left out, the peers the group has are kept, so membership can be managed elsewhere. A list that is left out is unknown during a plan that changes the group, so it can't be used in `count` or `for_each` in that plan.
+- `resources` (List of String) IDs of the network resources in the group. When set, the group holds exactly these resources and any other is detached on the next apply. When left out, the resources the group has are kept, so they can be attached elsewhere, for example with the `groups` attribute of `netbird_network_resource`. A list that is left out is unknown during a plan that changes the group, so it can't be used in `count` or `for_each` in that plan.
 
 ### Read-Only
 

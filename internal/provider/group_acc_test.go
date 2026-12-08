@@ -9,7 +9,11 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+
+	netbird "github.com/netbirdio/netbird/shared/management/client/rest"
+	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
 func Test_Group_Create(t *testing.T) {
@@ -325,6 +329,213 @@ resource "netbird_group" "%[1]s" {
 			},
 		},
 	})
+}
+
+// Peers and resources the configuration leaves out belong to whoever attaches them.
+// They are attached here after the plan is made, so state has never seen them: an
+// update built from state would remove both.
+func Test_Group_Update_KeepsOutsideMembers(t *testing.T) {
+	testE2E(t)
+	rName := "g" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	rNameFull := "netbird_group." + rName
+	renamed := rName + "renamed"
+	peerID := testPeerID(t, "peer1")
+	var createdID, netResourceID string
+	testDeleteGroupMembersAfter(t, &createdID, &netResourceID)
+
+	config := func(name string) string {
+		return fmt.Sprintf(`resource "netbird_group" "%s" {
+	name = "%s"
+}`, rName, name)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testCheckGone(testClient().Groups.Get, &createdID),
+		Steps: []resource.TestStep{
+			{
+				Config: config(rName),
+				Check:  testRecordID(rNameFull, &createdID),
+			},
+			{
+				Config: config(renamed),
+				ConfigPlanChecks: testBeforeApply(func() error {
+					return testAddGroupMembers(&createdID, rName, peerID, &netResourceID)
+				}),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr(rNameFull, "id", &createdID),
+					resource.TestCheckResourceAttr(rNameFull, "name", renamed),
+					resource.TestCheckResourceAttr(rNameFull, "peers.#", "1"),
+					resource.TestCheckResourceAttr(rNameFull, "peers.0", peerID),
+					resource.TestCheckResourceAttr(rNameFull, "resources.#", "1"),
+					resource.TestCheckResourceAttrPtr(rNameFull, "resources.0", &netResourceID),
+					testCheckGroupMembers(&createdID, renamed, 1, 1),
+				),
+			},
+			{
+				// Nothing changed, so the lists must not show up as a difference.
+				Config: config(renamed),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				// A group can't be deleted while a resource is attached to it.
+				PreConfig: func() {
+					if err := testClient().Networks.Resources(e2eNetworkID()).Delete(context.Background(), netResourceID); err != nil {
+						t.Fatalf("delete network resource: %v", err)
+					}
+					netResourceID = ""
+				},
+				Config: config(renamed),
+				Check:  testCheckGroupMembers(&createdID, renamed, 1, 0),
+			},
+		},
+	})
+}
+
+// A configured list is the whole list: members attached elsewhere after the plan is
+// made are removed by the update.
+func Test_Group_Update_ConfiguredListsReplaceOutsideMembers(t *testing.T) {
+	testE2E(t)
+	rName := "g" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	rNameFull := "netbird_group." + rName
+	renamed := rName + "renamed"
+	peerID := testPeerID(t, "peer1")
+	var createdID, netResourceID string
+	testDeleteGroupMembersAfter(t, &createdID, &netResourceID)
+
+	config := func(name string) string {
+		return fmt.Sprintf(`resource "netbird_group" "%s" {
+	name      = "%s"
+	peers     = []
+	resources = []
+}`, rName, name)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testCheckGone(testClient().Groups.Get, &createdID),
+		Steps: []resource.TestStep{
+			{
+				Config: config(rName),
+				Check:  testRecordID(rNameFull, &createdID),
+			},
+			{
+				Config: config(renamed),
+				ConfigPlanChecks: testBeforeApply(func() error {
+					return testAddGroupMembers(&createdID, rName, peerID, &netResourceID)
+				}),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "name", renamed),
+					resource.TestCheckResourceAttr(rNameFull, "peers.#", "0"),
+					resource.TestCheckResourceAttr(rNameFull, "resources.#", "0"),
+					testCheckGroupMembers(&createdID, renamed, 0, 0),
+				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// beforeApply runs a function once the plan is made and before it is applied, which
+// is where a change made outside Terraform is invisible to both plan and state.
+type beforeApply struct{ run func() error }
+
+func (c beforeApply) CheckPlan(_ context.Context, _ plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	resp.Error = c.run()
+}
+
+func testBeforeApply(run func() error) resource.ConfigPlanChecks {
+	return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{beforeApply{run: run}}}
+}
+
+// testAddGroupMembers adds a peer to a group and attaches a new network resource to
+// it through the API, as a client other than Terraform would.
+func testAddGroupMembers(groupID *string, name, peerID string, netResourceID *string) error {
+	ctx := context.Background()
+	netResource, err := testClient().Networks.Resources(e2eNetworkID()).Create(ctx, api.NetworkResourceRequest{
+		Name:    name,
+		Address: name + ".example.com",
+		Enabled: true,
+		Groups:  []string{*groupID},
+	})
+	if err != nil {
+		return fmt.Errorf("create network resource: %w", err)
+	}
+	*netResourceID = netResource.Id
+
+	group, err := testClient().Groups.Get(ctx, *groupID)
+	if err != nil {
+		return fmt.Errorf("get group: %w", err)
+	}
+	peers := []string{peerID}
+	for _, p := range group.Peers {
+		peers = append(peers, p.Id)
+	}
+	_, err = testClient().Groups.Update(ctx, *groupID, api.GroupRequest{
+		Name:      group.Name,
+		Peers:     &peers,
+		Resources: &group.Resources,
+	})
+	if err != nil {
+		return fmt.Errorf("add peer to group: %w", err)
+	}
+	return nil
+}
+
+// testDeleteGroupMembersAfter removes what a test that failed part way leaves behind:
+// the network resource it attached through the API, and the group, which Terraform
+// can't destroy while that resource is attached.
+func testDeleteGroupMembersAfter(t *testing.T, groupID, netResourceID *string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if *netResourceID == "" {
+			return
+		}
+		ctx := context.Background()
+		if err := testClient().Networks.Resources(e2eNetworkID()).Delete(ctx, *netResourceID); err != nil && !netbird.IsNotFound(err) {
+			t.Errorf("delete network resource %s: %v", *netResourceID, err)
+		}
+		// Deleting a group that is already gone is a bad request, not a not found, so
+		// look first.
+		if _, err := testClient().Groups.Get(ctx, *groupID); netbird.IsNotFound(err) {
+			return
+		}
+		if err := testClient().Groups.Delete(ctx, *groupID); err != nil {
+			t.Errorf("delete group %s: %v", *groupID, err)
+		}
+	})
+}
+
+func testCheckGroupMembers(groupID *string, name string, peers, resources int) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		group, err := testClient().Groups.Get(context.Background(), *groupID)
+		if err != nil {
+			return err
+		}
+		if group.Name != name {
+			return fmt.Errorf("group name mismatch, expected %s, found %s on management server", name, group.Name)
+		}
+		if len(group.Peers) != peers {
+			return fmt.Errorf("expected %d peers on management server, found %d", peers, len(group.Peers))
+		}
+		if len(group.Resources) != resources {
+			return fmt.Errorf("expected %d attached resources on management server, found %d", resources, len(group.Resources))
+		}
+		return nil
+	}
 }
 
 func testGroupResource(rName, peers string) string {
