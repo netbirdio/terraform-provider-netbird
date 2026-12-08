@@ -367,6 +367,83 @@ func Test_accountTerraformToAPI_withoutExtra(t *testing.T) {
 	}
 }
 
+func Test_accountTerraformToAPI_pqMlkemMode(t *testing.T) {
+	permissive, strict := api.AccountSettingsPqMlkemModePermissive, api.AccountSettingsPqMlkemModeStrict
+	cases := []struct {
+		name       string
+		current    *api.AccountSettingsPqMlkemMode
+		configured types.String
+		expected   *api.AccountSettingsPqMlkemMode
+	}{
+		{"configured", &permissive, types.StringValue("strict"), &strict},
+		{"not configured", &strict, types.StringUnknown(), nil},
+		{"null", &strict, types.StringNull(), nil},
+		{"not configured, server without the setting", nil, types.StringUnknown(), nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			account := &api.Account{Id: "a", Settings: api.AccountSettings{PqMlkemMode: c.current}}
+			out := accountTerraformToAPI(context.Background(), account, AccountSettingsModel{PqMlkemMode: c.configured})
+			expected := types.StringPointerValue((*string)(c.expected))
+			if found := types.StringPointerValue((*string)(out.Settings.PqMlkemMode)); !found.Equal(expected) {
+				t.Errorf("expected %s, found %s", expected, found)
+			}
+		})
+	}
+}
+
+func Test_accountAPIToTerraform_pqMlkemMode(t *testing.T) {
+	strict := api.AccountSettingsPqMlkemModeStrict
+	// Unknown is what an apply starts from when the mode is not configured.
+	for _, c := range []struct {
+		name     string
+		prior    types.String
+		mode     *api.AccountSettingsPqMlkemMode
+		expected types.String
+	}{
+		{"reported", types.StringUnknown(), &strict, types.StringValue("strict")},
+		{"reported, differs from off", types.StringValue("off"), &strict, types.StringValue("strict")},
+		{"server without the setting", types.StringUnknown(), nil, types.StringNull()},
+		{"server without the setting, off", types.StringValue("off"), nil, types.StringValue("off")},
+		{"server without the setting, strict", types.StringValue("strict"), nil, types.StringNull()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			data := AccountSettingsModel{PqMlkemMode: c.prior}
+			account := &api.Account{Id: "a", Settings: api.AccountSettings{PqMlkemMode: c.mode}}
+			if d := accountAPIToTerraform(context.Background(), account, &data); d.HasError() {
+				t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+			}
+			if !data.PqMlkemMode.Equal(c.expected) {
+				t.Errorf("expected %s, found %s", c.expected, data.PqMlkemMode)
+			}
+		})
+	}
+}
+
+func Test_checkPqMlkemMode(t *testing.T) {
+	off := api.AccountSettingsPqMlkemModeOff
+	for _, c := range []struct {
+		name       string
+		current    *api.AccountSettingsPqMlkemMode
+		configured types.String
+		refused    bool
+	}{
+		{"strict", &off, types.StringValue("strict"), false},
+		{"server without the setting, strict", nil, types.StringValue("strict"), true},
+		{"server without the setting, permissive", nil, types.StringValue("permissive"), true},
+		{"server without the setting, off", nil, types.StringValue("off"), false},
+		{"server without the setting, not configured", nil, types.StringUnknown(), false},
+		{"server without the setting, null", nil, types.StringNull(), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			account := &api.Account{Id: "a", Settings: api.AccountSettings{PqMlkemMode: c.current}}
+			if d := checkPqMlkemMode(account, AccountSettingsModel{PqMlkemMode: c.configured}); d.HasError() != c.refused {
+				t.Errorf("expected refused %t, found %v", c.refused, d)
+			}
+		})
+	}
+}
+
 func Test_accountAPIToTerraform_withoutExtra(t *testing.T) {
 	account := &api.Account{Id: "a"}
 	var data AccountSettingsModel

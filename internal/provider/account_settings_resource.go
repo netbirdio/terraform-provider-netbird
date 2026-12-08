@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int32validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -29,6 +30,12 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = &AccountSettings{}
 var _ resource.ResourceWithImportState = &AccountSettings{}
+
+// pqMlkemModeDescription is shared by the resource and the data source.
+const pqMlkemModeDescription = "(Experimental) Minimum ML-KEM post-quantum mode for peers that support it: `off`, `permissive` or `strict`. " +
+	"A peer runs the stricter of this mode and its local setting, so `off` never turns ML-KEM off on a peer. " +
+	"`strict` blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most `permissive`. " +
+	"`permissive` and `strict` require NetBird 0.85.0 or later."
 
 func NewAccountSettings() resource.Resource {
 	return &AccountSettings{}
@@ -63,6 +70,7 @@ type AccountSettingsModel struct {
 	NetworkTrafficLogsGroups           types.List   `tfsdk:"network_traffic_logs_groups"`
 	PeerExposeEnabled                  types.Bool   `tfsdk:"peer_expose_enabled"`
 	PeerExposeGroups                   types.List   `tfsdk:"peer_expose_groups"`
+	PqMlkemMode                        types.String `tfsdk:"pq_mlkem_mode"`
 }
 
 func (r *AccountSettings) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -210,6 +218,18 @@ func (r *AccountSettings) Schema(ctx context.Context, req resource.SchemaRequest
 				Computed:            true,
 				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 			},
+			// No UseStateForUnknown: it would put the mode from state in the plan,
+			// and the apply would undo a change made on the server since then.
+			"pq_mlkem_mode": schema.StringAttribute{
+				MarkdownDescription: pqMlkemModeDescription + " If unset, the account's current mode is kept.",
+				Optional:            true,
+				Computed:            true,
+				Validators: []validator.String{stringvalidator.OneOf(
+					string(api.AccountSettingsPqMlkemModeOff),
+					string(api.AccountSettingsPqMlkemModePermissive),
+					string(api.AccountSettingsPqMlkemModeStrict),
+				)},
+			},
 		},
 	}
 }
@@ -267,6 +287,25 @@ func accountAPIToTerraform(ctx context.Context, account *api.Account, data *Acco
 	data.PeerExposeEnabled = types.BoolValue(account.Settings.PeerExposeEnabled)
 	data.PeerExposeGroups, d = sortedStringList(ctx, data.PeerExposeGroups, account.Settings.PeerExposeGroups)
 	ret.Append(d...)
+	// A server older than 0.85.0 does not report a mode and enforces no minimum,
+	// which is what off means, so a configured off stays.
+	if account.Settings.PqMlkemMode != nil || data.PqMlkemMode.ValueString() != string(api.AccountSettingsPqMlkemModeOff) {
+		data.PqMlkemMode = types.StringPointerValue((*string)(account.Settings.PqMlkemMode))
+	}
+	return ret
+}
+
+// checkPqMlkemMode refuses a minimum mode the server cannot enforce. A server
+// without the setting saves the rest of the request and ignores the mode.
+func checkPqMlkemMode(account *api.Account, data AccountSettingsModel) diag.Diagnostics {
+	var ret diag.Diagnostics
+	switch api.AccountSettingsPqMlkemMode(data.PqMlkemMode.ValueString()) {
+	case api.AccountSettingsPqMlkemModePermissive, api.AccountSettingsPqMlkemModeStrict:
+		if account.Settings.PqMlkemMode == nil {
+			ret.AddAttributeError(path.Root("pq_mlkem_mode"), "Unsupported pq_mlkem_mode",
+				fmt.Sprintf("%q requires NetBird 0.85.0 or later: the management server does not report this setting. No settings were changed.", data.PqMlkemMode.ValueString()))
+		}
+	}
 	return ret
 }
 
@@ -320,6 +359,9 @@ func accountTerraformToAPI(ctx context.Context, account *api.Account, data Accou
 	settings.LazyConnectionEnabled = boolDefaultPointer(data.LazyConnectionEnabled, account.Settings.LazyConnectionEnabled)
 	settings.PeerExposeEnabled = boolDefault(data.PeerExposeEnabled, account.Settings.PeerExposeEnabled)
 	settings.PeerExposeGroups = stringListDefault(ctx, data.PeerExposeGroups, account.Settings.PeerExposeGroups)
+	// Left out when not configured: unlike the other fields, the server keeps the
+	// current mode when a request omits it.
+	settings.PqMlkemMode = (*api.AccountSettingsPqMlkemMode)(stringDefaultPointer(data.PqMlkemMode, nil))
 
 	return api.AccountRequest{Settings: settings}
 }
@@ -341,6 +383,11 @@ func (r *AccountSettings) Create(ctx context.Context, req resource.CreateRequest
 	}
 
 	account := &accounts[0]
+
+	resp.Diagnostics.Append(checkPqMlkemMode(account, data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	updateRequest := accountTerraformToAPI(ctx, account, data)
 
@@ -416,6 +463,11 @@ func (r *AccountSettings) Update(ctx context.Context, req resource.UpdateRequest
 	account, err := accountByID(accounts, data.Id.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Account not found", err.Error())
+		return
+	}
+
+	resp.Diagnostics.Append(checkPqMlkemMode(account, data)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
