@@ -45,8 +45,8 @@ data "netbird_users" "service" {
 
 ### Read-Only
 
-- `ids` (List of String) IDs of the matching users
-- `users` (Attributes List) Matching users (see [below for nested schema](#nestedatt--users))
+- `ids` (List of String) IDs of the matching users, sorted
+- `users` (Attributes List) Matching users, sorted by ID (see [below for nested schema](#nestedatt--users))
 
 <a id="nestedatt--users"></a>
 ### Nested Schema for `users`

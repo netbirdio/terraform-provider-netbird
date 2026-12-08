@@ -6,6 +6,8 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -96,12 +98,12 @@ func (d *UsersDataSource) Schema(ctx context.Context, req datasource.SchemaReque
 				Validators:          []validator.List{listvalidator.SizeAtLeast(1)},
 			},
 			"ids": schema.ListAttribute{
-				MarkdownDescription: "IDs of the matching users",
+				MarkdownDescription: "IDs of the matching users, sorted",
 				ElementType:         types.StringType,
 				Computed:            true,
 			},
 			"users": schema.ListNestedAttribute{
-				MarkdownDescription: "Matching users",
+				MarkdownDescription: "Matching users, sorted by ID",
 				Computed:            true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
@@ -255,6 +257,10 @@ func (d *UsersDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 // usersAPIToTerraform converts API users into the Terraform users list.
 func usersAPIToTerraform(ctx context.Context, users []api.User, data *UsersModel) diag.Diagnostics {
 	var ret diag.Diagnostics
+	// The server lists users in no fixed order. Sorted by ID, the same users read the
+	// same way every time, so a list built from them does not change between plans.
+	users = slices.Clone(users)
+	slices.SortFunc(users, func(a, b api.User) int { return strings.Compare(a.Id, b.Id) })
 	ids := make([]string, len(users))
 	data.Users = make([]UserModel, len(users))
 	for i := range users {
