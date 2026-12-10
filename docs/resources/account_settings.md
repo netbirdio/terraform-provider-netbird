@@ -13,6 +13,10 @@ Manage Account-wide Settings
 ## Example Usage
 
 ```terraform
+resource "netbird_group" "ipv6" {
+  name = "IPv6 enabled"
+}
+
 resource "netbird_account_settings" "example" {
   jwt_allow_groups                       = []
   jwt_groups_claim_name                  = "claim"
@@ -30,7 +34,7 @@ resource "netbird_account_settings" "example" {
 
   # IPv6 overlay addressing
   network_range_v6    = "fd00:1234:5678::/64"
-  ipv6_enabled_groups = [netbird_group.example.id]
+  ipv6_enabled_groups = [netbird_group.ipv6.id]
 }
 ```
 
@@ -48,7 +52,7 @@ resource "netbird_account_settings" "example" {
 - `jwt_groups_enabled` (Boolean) Allows extract groups from JWT claim and add it to account groups.
 - `lazy_connection_enabled` (Boolean) Enables or disables experimental lazy connection
 - `network_range` (String) Allows to define a custom network range for the account in CIDR format
-- `network_range_v6` (String) IPv6 network range for the account in CIDR format (e.g. fd00:1234:5678::/64). Valid prefix lengths are /48 through /112.
+- `network_range_v6` (String) IPv6 network range for the account in CIDR format (e.g. fd00:1234:5678::/64). Valid prefix lengths are /48 through /112. The value must be in canonical form: lower case, compressed, with no host bits set.
 - `network_traffic_logs_enabled` (Boolean) Enables or disables network traffic logging. If enabled, all network traffic events from peers will be stored.
 - `network_traffic_logs_groups` (List of String) Limits traffic logging to these groups. If unset all peers are enabled.
 - `network_traffic_packet_counter_enabled` (Boolean) Enables or disables network traffic packet counter. If enabled, network packets and their size will be counted and reported. (This can have an slight impact on performance)

@@ -1,3 +1,7 @@
+resource "netbird_group" "ipv6" {
+  name = "IPv6 enabled"
+}
+
 resource "netbird_account_settings" "example" {
   jwt_allow_groups                       = []
   jwt_groups_claim_name                  = "claim"
@@ -15,5 +19,5 @@ resource "netbird_account_settings" "example" {
 
   # IPv6 overlay addressing
   network_range_v6    = "fd00:1234:5678::/64"
-  ipv6_enabled_groups = [netbird_group.example.id]
+  ipv6_enabled_groups = [netbird_group.ipv6.id]
 }

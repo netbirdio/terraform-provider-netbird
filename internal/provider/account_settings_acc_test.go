@@ -218,6 +218,12 @@ func Test_Account_IPv6Overlay(t *testing.T) {
 				Destroy: false,
 			},
 			{
+				// The IPv6 values must survive an import, while they are populated.
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
 				// A changed prefix has to reach the API: the range is Computed,
 				// so a mapping that dropped the configured value would leave the
 				// old prefix in place and still look consistent in state.
@@ -279,6 +285,12 @@ func Test_Account_IPv6SurvivesUnrelatedUpdate(t *testing.T) {
 					resource.TestCheckResourceAttr(rNameFull, "jwt_groups_enabled", "true"),
 					testCheckAccountIPv6(env.AccountID, "fd00:dead:beef::/64", 1),
 				),
+			},
+			{
+				// The IPv6 values set outside Terraform must come back through an import.
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
