@@ -314,3 +314,117 @@ func Test_accountTerraformToAPI(t *testing.T) {
 		}
 	}
 }
+
+func Test_accountTerraformToAPI_keepsUnmodeledSettings(t *testing.T) {
+	enabled := true
+	groups := []string{"group6"}
+	v6Range := "fd00:1234:5678::/64"
+	account := &api.Account{
+		Id: "a",
+		Settings: api.AccountSettings{
+			AgentNetworkOnly:              &enabled,
+			AutoUpdateAlways:              &enabled,
+			DashboardFeatures:             &api.AccountDashboardFeatures{AgentNetwork: &enabled},
+			EmbeddedIdpEnabled:            &enabled,
+			LocalAuthDisabled:             &enabled,
+			Ipv6EnabledGroups:             &groups,
+			LocalMfaEnabled:               &enabled,
+			MetricsPushEnabled:            &enabled,
+			NetworkRangeV6:                &v6Range,
+			PeerHostnameCollisionRejected: &enabled,
+			Extra:                         &api.AccountExtraSettings{UserEmailMappingEnabled: &enabled},
+		},
+	}
+	data := AccountSettingsModel{
+		Id:               types.StringValue("a"),
+		JwtGroupsEnabled: types.BoolValue(true),
+	}
+
+	out := accountTerraformToAPI(context.Background(), account, data).Settings
+
+	if out.JwtGroupsEnabled == nil || !*out.JwtGroupsEnabled {
+		t.Fatalf("jwt_groups_enabled: expected true, found %v", out.JwtGroupsEnabled)
+	}
+	if out.EmbeddedIdpEnabled != nil || out.LocalAuthDisabled != nil {
+		t.Errorf("read-only fields: expected none in the request, found embedded_idp_enabled %v, local_auth_disabled %v",
+			out.EmbeddedIdpEnabled, out.LocalAuthDisabled)
+	}
+	for name, v := range map[string]*bool{
+		"agent_network_only":               out.AgentNetworkOnly,
+		"auto_update_always":               out.AutoUpdateAlways,
+		"local_mfa_enabled":                out.LocalMfaEnabled,
+		"metrics_push_enabled":             out.MetricsPushEnabled,
+		"dashboard_features.agent_network": dashboardAgentNetwork(out.DashboardFeatures),
+		"peer_hostname_collision_rejected": out.PeerHostnameCollisionRejected,
+		"extra.user_email_mapping_enabled": out.Extra.UserEmailMappingEnabled,
+	} {
+		if v == nil || !*v {
+			t.Errorf("%s: expected the account's true to be kept, found %v", name, v)
+		}
+	}
+	if out.Ipv6EnabledGroups == nil || !reflect.DeepEqual(*out.Ipv6EnabledGroups, groups) {
+		t.Errorf("ipv6_enabled_groups: expected %v, found %v", groups, out.Ipv6EnabledGroups)
+	}
+	if out.NetworkRangeV6 == nil || *out.NetworkRangeV6 != v6Range {
+		t.Errorf("network_range_v6: expected %s, found %v", v6Range, out.NetworkRangeV6)
+	}
+}
+
+func Test_accountTerraformToAPI_withoutExtra(t *testing.T) {
+	account := &api.Account{Id: "a"}
+	data := AccountSettingsModel{
+		Id:                       types.StringValue("a"),
+		PeerApprovalEnabled:      types.BoolValue(true),
+		NetworkTrafficLogsGroups: types.ListNull(types.StringType),
+	}
+
+	out := accountTerraformToAPI(context.Background(), account, data).Settings
+
+	if out.Extra == nil || !out.Extra.PeerApprovalEnabled {
+		t.Fatalf("extra: expected peer_approval_enabled true, found %#v", out.Extra)
+	}
+}
+
+func Test_accountAPIToTerraform_withoutExtra(t *testing.T) {
+	account := &api.Account{Id: "a"}
+	var data AccountSettingsModel
+
+	if d := accountAPIToTerraform(context.Background(), account, &data); d.HasError() {
+		t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+	}
+
+	for name, v := range map[string]types.Bool{
+		"peer_approval_enabled":                  data.PeerApprovalEnabled,
+		"network_traffic_logs_enabled":           data.NetworkTrafficLogsEnabled,
+		"network_traffic_packet_counter_enabled": data.NetworkTrafficPacketCounterEnabled,
+		"user_approval_required":                 data.UserApprovalRequired,
+	} {
+		if !v.Equal(types.BoolValue(false)) {
+			t.Errorf("%s: expected false for an account without extra settings, found %s", name, v)
+		}
+	}
+}
+
+func Test_accountByID(t *testing.T) {
+	accounts := []api.Account{{Id: "first"}, {Id: "managed"}}
+
+	got, err := accountByID(accounts, "managed")
+	if err != nil || got.Id != "managed" {
+		t.Fatalf("expected account managed, found %v (err %v)", got, err)
+	}
+	if _, err := accountByID(accounts, "missing"); err == nil {
+		t.Fatalf("expected an error for an account the list does not hold")
+	}
+	if _, err := accountByID(nil, "managed"); err == nil {
+		t.Fatalf("expected an error for an empty list")
+	}
+}
+
+// dashboardAgentNetwork reads dashboard_features.agent_network, nil when the
+// features object is absent.
+func dashboardAgentNetwork(f *api.AccountDashboardFeatures) *bool {
+	if f == nil {
+		return nil
+	}
+	return f.AgentNetwork
+}

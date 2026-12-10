@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/float64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -134,6 +135,7 @@ func (r *AgentNetworkPolicy) Schema(_ context.Context, _ resource.SchemaRequest,
 				Optional:            true,
 				Computed:            true,
 				ElementType:         types.StringType,
+				Default:             listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{})),
 				Validators: []validator.List{
 					listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1)),
 				},
@@ -307,11 +309,11 @@ func agentNetworkPolicyAPIToTerraform(ctx context.Context, p *api.AgentNetworkPo
 	data.Description = types.StringValue(p.Description)
 	data.Enabled = types.BoolValue(p.Enabled)
 
-	data.SourceGroups, d = types.ListValueFrom(ctx, types.StringType, p.SourceGroups)
+	data.SourceGroups, d = sortedStringList(ctx, data.SourceGroups, p.SourceGroups)
 	ret.Append(d...)
-	data.DestinationProviderIds, d = types.ListValueFrom(ctx, types.StringType, p.DestinationProviderIds)
+	data.DestinationProviderIds, d = sortedStringList(ctx, data.DestinationProviderIds, p.DestinationProviderIds)
 	ret.Append(d...)
-	data.GuardrailIds, d = types.ListValueFrom(ctx, types.StringType, p.GuardrailIds)
+	data.GuardrailIds, d = sortedStringList(ctx, data.GuardrailIds, p.GuardrailIds)
 	ret.Append(d...)
 
 	tl := p.Limits.TokenLimit
