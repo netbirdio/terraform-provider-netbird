@@ -1568,3 +1568,74 @@ func mustObjectValue(ctx context.Context, attrTypes map[string]attr.Type, val an
 	}
 	return obj
 }
+
+func Test_preserveTargetPlanValues_order(t *testing.T) {
+	ctx := context.Background()
+
+	target := func(id, host string, path types.String) ReverseProxyServiceTargetModel {
+		return ReverseProxyServiceTargetModel{
+			TargetId:   types.StringValue(id),
+			TargetType: types.StringValue("peer"),
+			Port:       types.Int64Value(8080),
+			Protocol:   types.StringValue("http"),
+			Enabled:    types.BoolValue(true),
+			Host:       types.StringValue(host),
+			Path:       path,
+			Options:    types.ObjectNull(ReverseProxyTargetOptionsModel{}.TFType().AttrTypes),
+		}
+	}
+
+	// Planned (or prior state) order: the catch-all first, then the more specific paths.
+	planModels := []ReverseProxyServiceTargetModel{
+		target("peer1", "10.0.0.1", types.StringValue("/")),
+		target("peer1", "10.0.0.1", types.StringValue("/api/")),
+		target("peer2", "10.0.0.2", types.StringNull()),
+		target("peer1", "10.0.0.1", types.StringValue("/metrics")),
+	}
+	planTargets, d := types.ListValueFrom(ctx, ReverseProxyServiceTargetModel{}.TFType(), planModels)
+	if d.HasError() {
+		t.Fatal("Failed to build plan targets")
+	}
+
+	// The API returns its own order, plus a target that is not planned.
+	apiModels := []ReverseProxyServiceTargetModel{
+		target("peer1", "100.0.0.1", types.StringValue("/metrics")),
+		target("peer3", "100.0.0.3", types.StringValue("/extra/")),
+		target("peer2", "100.0.0.2", types.StringNull()),
+		target("peer1", "100.0.0.1", types.StringValue("/")),
+		target("peer1", "100.0.0.1", types.StringValue("/api/")),
+	}
+	apiTargets, d := types.ListValueFrom(ctx, ReverseProxyServiceTargetModel{}.TFType(), apiModels)
+	if d.HasError() {
+		t.Fatal("Failed to build API targets")
+	}
+
+	result, d := preserveTargetPlanValues(ctx, planTargets, apiTargets)
+	if d.HasError() {
+		t.Fatalf("preserveTargetPlanValues failed with %d errors", d.ErrorsCount())
+	}
+
+	var resultModels []ReverseProxyServiceTargetModel
+	d = result.ElementsAs(ctx, &resultModels, false)
+	if d.HasError() {
+		t.Fatal("Failed to extract result targets")
+	}
+
+	want := []struct{ id, path, host string }{
+		{"peer1", "/", "10.0.0.1"},
+		{"peer1", "/api/", "10.0.0.1"},
+		{"peer2", "", "10.0.0.2"},
+		{"peer1", "/metrics", "10.0.0.1"},
+		{"peer3", "/extra/", "100.0.0.3"},
+	}
+	if len(resultModels) != len(want) {
+		t.Fatalf("Expected %d targets, got %d", len(want), len(resultModels))
+	}
+	for i, w := range want {
+		got := resultModels[i]
+		if got.TargetId.ValueString() != w.id || got.Path.ValueString() != w.path || got.Host.ValueString() != w.host {
+			t.Errorf("Target %d: expected %s %q host %q, got %s %q host %q", i,
+				w.id, w.path, w.host, got.TargetId.ValueString(), got.Path.ValueString(), got.Host.ValueString())
+		}
+	}
+}

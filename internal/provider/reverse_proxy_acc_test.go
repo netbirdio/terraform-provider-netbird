@@ -1061,3 +1061,74 @@ func testAccountSettingsPeerExpose(enabled bool, groupID string) string {
   peer_expose_groups  = %s
 }`, enabled, groups)
 }
+
+func Test_ReverseProxyService_TargetOrder(t *testing.T) {
+	cluster := testRequireProxyCluster(t)
+	rName := "s" + acctest.RandStringFromCharSet(8, acctest.CharSetAlpha)
+	domain := rName + "." + cluster.Address
+	rNameFull := "netbird_reverse_proxy_service." + rName
+	var createdID string
+	peerID := testPeerID(t, "peer1")
+
+	// The server returns targets in an order of its own. The state must follow the
+	// configuration instead, or every plan after apply and refresh shows a reorder diff
+	// (and apply fails with an inconsistent result). Each step's post-apply plan checks
+	// that; the second step reverses the order, which must update in place and stick.
+	checkPaths := func(paths ...string) resource.TestCheckFunc {
+		checks := []resource.TestCheckFunc{
+			resource.TestCheckResourceAttr(rNameFull, "targets.#", fmt.Sprint(len(paths))),
+		}
+		for i, p := range paths {
+			checks = append(checks, resource.TestCheckResourceAttr(rNameFull, fmt.Sprintf("targets.%d.path", i), p))
+		}
+		return resource.ComposeAggregateTestCheckFunc(checks...)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testCheckGone(testClient().ReverseProxyServices.Get, &createdID),
+		Steps: []resource.TestStep{
+			{
+				Config: testReverseProxyServiceTargetOrder(rName, domain, peerID, "/", "/zeta/", "/alpha/", "/metrics"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testRecordID(rNameFull, &createdID),
+					checkPaths("/", "/zeta/", "/alpha/", "/metrics"),
+				),
+			},
+			{
+				Config:           testReverseProxyServiceTargetOrder(rName, domain, peerID, "/metrics", "/alpha/", "/zeta/", "/"),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr(rNameFull, "id", &createdID),
+					checkPaths("/metrics", "/alpha/", "/zeta/", "/"),
+				),
+			},
+		},
+	})
+}
+
+func testReverseProxyServiceTargetOrder(rName, domain, peerID string, paths ...string) string {
+	targets := ""
+	for _, p := range paths {
+		targets += fmt.Sprintf(`
+    {
+      target_id   = %q
+      target_type = "peer"
+      port        = 8080
+      protocol    = "http"
+      path        = %q
+    },`, peerID, p)
+	}
+
+	return fmt.Sprintf(`
+resource "netbird_reverse_proxy_service" "%s" {
+  name   = %q
+  domain = %q
+
+  targets = [%s
+  ]
+
+  auth = {}
+}`, rName, rName, domain, targets)
+}
