@@ -269,6 +269,17 @@ func Test_Account_IPv6SurvivesUnrelatedUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read account settings: %v", err)
 	}
+	original := settings
+	t.Cleanup(func() {
+		// The account is shared with the other tests: put the IPv6 settings back before
+		// the group they reference is deleted.
+		if _, err := client.Accounts.Update(ctx, env.AccountID, api.AccountRequest{Settings: original}); err != nil {
+			t.Errorf("restore the ipv6 settings: %v", err)
+		}
+		if err := client.Groups.Delete(ctx, group.Id); err != nil {
+			t.Errorf("delete group: %v", err)
+		}
+	})
 	settings.NetworkRangeV6 = valPtr("fd00:dead:beef::/64")
 	settings.Ipv6EnabledGroups = &[]string{group.Id}
 	if _, err := client.Accounts.Update(ctx, env.AccountID, api.AccountRequest{Settings: settings}); err != nil {

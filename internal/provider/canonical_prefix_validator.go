@@ -14,11 +14,10 @@ const (
 	maxIPv6OverlayBits = 120
 )
 
-// canonicalPrefixValidator requires an IPv6 prefix with a length between /48 and /120 and
-// the form the management server returns it in. It requires a CIDR in the form the management server returns it:
-// lower case, compressed, with no host bits set. The server stores the parsed prefix, so
-// any other spelling of the same range would come back different from the planned value
-// and fail Terraform's consistency check after apply.
+// canonicalPrefixValidator requires an IPv6 prefix of length /48 through /120 in the form the
+// management server returns it: lower case, compressed, with no host bits set. The server stores
+// the parsed prefix, so any other spelling of the same range would come back different from
+// the planned value and fail Terraform's consistency check after apply.
 type canonicalPrefixValidator struct{}
 
 var _ validator.String = canonicalPrefixValidator{}
