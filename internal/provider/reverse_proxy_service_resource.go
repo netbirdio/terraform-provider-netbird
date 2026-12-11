@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -821,7 +823,10 @@ func preserveAuthSecrets(priorAuth, currentAuth types.Object) (types.Object, dia
 
 // preserveTargetPlanValues keeps the user's planned host/path/options values in targets
 // since the API may override them (e.g. resolving host from the peer's IP).
-// Targets are matched by target_id to handle potential reordering by the API.
+// Targets are matched by target_id and path, see matchPlanTarget. The API returns the
+// targets in an order of its own, not the one they were sent in, so the result also
+// follows the order of planTargets (the plan on create and update, the prior state on
+// read); API targets without a planned counterpart keep their relative order at the end.
 func preserveTargetPlanValues(ctx context.Context, planTargets, apiTargets types.List) (types.List, diag.Diagnostics) {
 	var ret diag.Diagnostics
 
@@ -836,16 +841,15 @@ func preserveTargetPlanValues(ctx context.Context, planTargets, apiTargets types
 		return apiTargets, ret
 	}
 
-	planByID := make(map[string]ReverseProxyServiceTargetModel, len(planModels))
-	for _, p := range planModels {
-		planByID[p.TargetId.ValueString()] = p
-	}
-
+	planIndex := make([]int, len(apiModels))
 	for i, apiModel := range apiModels {
-		planModel, ok := planByID[apiModel.TargetId.ValueString()]
+		idx, ok := matchPlanTarget(planModels, apiModel)
 		if !ok {
+			planIndex[i] = len(planModels)
 			continue
 		}
+		planIndex[i] = idx
+		planModel := planModels[idx]
 		if !planModel.Host.IsNull() && !planModel.Host.IsUnknown() {
 			apiModels[i].Host = planModel.Host
 		}
@@ -857,9 +861,65 @@ func preserveTargetPlanValues(ctx context.Context, planTargets, apiTargets types
 		}
 	}
 
-	result, d := types.ListValueFrom(ctx, ReverseProxyServiceTargetModel{}.TFType(), apiModels)
+	order := make([]int, len(apiModels))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(planIndex[a], planIndex[b]) })
+	ordered := make([]ReverseProxyServiceTargetModel, len(apiModels))
+	for i, j := range order {
+		ordered[i] = apiModels[j]
+	}
+
+	result, d := types.ListValueFrom(ctx, ReverseProxyServiceTargetModel{}.TFType(), ordered)
 	ret.Append(d...)
 	return result, ret
+}
+
+// matchPlanTarget finds the planned target an API target was built from. Several targets
+// can share a target_id when they route different paths to the same backend, so the path
+// disambiguates them. The exact path wins, so an omitted path and "/" stay distinct; the
+// normalized path and then target_id alone are only trusted when they are unambiguous.
+// It returns the index of the match in planModels.
+func matchPlanTarget(planModels []ReverseProxyServiceTargetModel, apiModel ReverseProxyServiceTargetModel) (int, bool) {
+	var byID, byNormalizedPath []int
+	for i, p := range planModels {
+		if p.TargetId.ValueString() != apiModel.TargetId.ValueString() {
+			continue
+		}
+		if plannedPath(p.Path).Equal(apiModel.Path) {
+			return i, true
+		}
+		if targetPath(p.Path) == targetPath(apiModel.Path) {
+			byNormalizedPath = append(byNormalizedPath, i)
+		}
+		byID = append(byID, i)
+	}
+
+	if len(byNormalizedPath) == 1 {
+		return byNormalizedPath[0], true
+	}
+	if len(byID) == 1 {
+		return byID[0], true
+	}
+	return 0, false
+}
+
+// plannedPath maps an unknown planned path to null. Configured values are known by apply
+// time, so an unknown path is an omitted one, which the API reads back as null.
+func plannedPath(path types.String) types.String {
+	if path.IsUnknown() {
+		return types.StringNull()
+	}
+	return path
+}
+
+// targetPath mirrors the API, which routes an unset or empty path as "/".
+func targetPath(path types.String) string {
+	if path.IsNull() || path.IsUnknown() || path.ValueString() == "" {
+		return "/"
+	}
+	return path.ValueString()
 }
 
 func reverseProxyServiceTerraformToAPI(ctx context.Context, data *ReverseProxyServiceModel) (api.ServiceRequest, diag.Diagnostics) {
