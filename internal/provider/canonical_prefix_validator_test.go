@@ -24,6 +24,11 @@ func TestCanonicalPrefixValidator(t *testing.T) {
 		{"host bits set", types.StringValue("fd00:1234:5678::1/64"), true},
 		{"not a prefix", types.StringValue("fd00:1234:5678::"), true},
 		{"garbage", types.StringValue("not a cidr"), true},
+		{"shortest accepted", types.StringValue("fd00:1234:5678::/48"), false},
+		{"longest accepted", types.StringValue("fd00:1234:5678::/120"), false},
+		{"too large", types.StringValue("fd00:1234::/47"), true},
+		{"too small", types.StringValue("fd00:1234:5678::/121"), true},
+		{"ipv4", types.StringValue("100.64.0.0/10"), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

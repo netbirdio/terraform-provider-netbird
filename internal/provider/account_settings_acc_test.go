@@ -265,7 +265,10 @@ func Test_Account_IPv6SurvivesUnrelatedUpdate(t *testing.T) {
 
 	// Enable the overlay outside Terraform, the way the dashboard or a direct API
 	// call would.
-	settings := testAccountSettings(t, env.AccountID)
+	settings, err := testAccountSettings(env.AccountID)
+	if err != nil {
+		t.Fatalf("read account settings: %v", err)
+	}
 	settings.NetworkRangeV6 = valPtr("fd00:dead:beef::/64")
 	settings.Ipv6EnabledGroups = &[]string{group.Id}
 	if _, err := client.Accounts.Update(ctx, env.AccountID, api.AccountRequest{Settings: settings}); err != nil {
@@ -294,20 +297,6 @@ func Test_Account_IPv6SurvivesUnrelatedUpdate(t *testing.T) {
 			},
 		},
 	})
-}
-
-// testAccountSettings returns the current settings of the account under test.
-func testAccountSettings(t *testing.T, accountID string) api.AccountSettings {
-	t.Helper()
-	accounts, err := testClient().Accounts.List(context.Background())
-	if err != nil {
-		t.Fatalf("list accounts: %v", err)
-	}
-	idx := slices.IndexFunc(accounts, func(a api.Account) bool { return a.Id == accountID })
-	if idx < 0 {
-		t.Fatalf("account %s is not among the %d accounts on the management server", accountID, len(accounts))
-	}
-	return accounts[idx].Settings
 }
 
 // testCheckAccountIPv6 asserts the overlay settings management actually stored,

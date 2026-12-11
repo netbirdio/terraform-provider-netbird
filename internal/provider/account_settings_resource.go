@@ -181,7 +181,7 @@ func (r *AccountSettings) Schema(ctx context.Context, req resource.SchemaRequest
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"network_range_v6": schema.StringAttribute{
-				MarkdownDescription: "IPv6 network range for the account in CIDR format (e.g. fd00:1234:5678::/64). Valid prefix lengths are /48 through /112. The value must be in canonical form: lower case, compressed, with no host bits set.",
+				MarkdownDescription: "IPv6 network range for the account in CIDR format (e.g. fd00:1234:5678::/64). Valid prefix lengths are /48 through /120. The value must be in canonical form: lower case, compressed, with no host bits set.",
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
@@ -276,7 +276,7 @@ func accountAPIToTerraform(ctx context.Context, account *api.Account, data *Acco
 	data.DnsDomain = types.StringPointerValue(account.Settings.DnsDomain)
 	data.NetworkRange = types.StringPointerValue(account.Settings.NetworkRange)
 	data.NetworkRangeV6 = types.StringPointerValue(account.Settings.NetworkRangeV6)
-	ipv6Groups, d := types.ListValueFrom(ctx, types.StringType, account.Settings.Ipv6EnabledGroups)
+	ipv6Groups, d := sortedStringListPointer(ctx, data.IPv6EnabledGroups, account.Settings.Ipv6EnabledGroups)
 	ret.Append(d...)
 	data.IPv6EnabledGroups = ipv6Groups
 	data.LazyConnectionEnabled = types.BoolPointerValue(account.Settings.LazyConnectionEnabled)

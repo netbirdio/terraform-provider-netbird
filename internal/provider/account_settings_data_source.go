@@ -126,7 +126,7 @@ func (d *AccountSettingsDataSource) Schema(ctx context.Context, req datasource.S
 				Computed:            true,
 			},
 			"network_range_v6": schema.StringAttribute{
-				MarkdownDescription: "IPv6 network range for the account in CIDR format (e.g. fd00:1234:5678::/64). Valid prefix lengths are /48 through /112.",
+				MarkdownDescription: "IPv6 network range for the account in CIDR format (e.g. fd00:1234:5678::/64). Valid prefix lengths are /48 through /120.",
 				Computed:            true,
 			},
 			"ipv6_enabled_groups": schema.ListAttribute{
