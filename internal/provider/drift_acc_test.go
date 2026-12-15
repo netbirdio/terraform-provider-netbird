@@ -339,6 +339,51 @@ func Test_Drift_TokenDeletedElsewhere(t *testing.T) {
 	})
 }
 
+// Test_Drift_ReverseProxyTokenRevokedElsewhere is the reverse proxy token's
+// counterpart of the token case above. The API keeps a revoked token in its
+// list, so Read has to treat revoked as gone and Terraform has to issue a new
+// one rather than keep the revoked one in state.
+func Test_Drift_ReverseProxyTokenRevokedElsewhere(t *testing.T) {
+	testE2E(t)
+	rName := "d" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	address := "netbird_reverse_proxy_token." + rName
+	cfg := testReverseProxyTokenResource(rName, rName, "")
+	var first string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check:  testRecordID(address, &first),
+			},
+			{
+				PreConfig: func() {
+					if err := testClient().ReverseProxyTokens.Delete(context.Background(), first); err != nil {
+						t.Fatalf("could not revoke the token behind Terraform's back: %v", err)
+					}
+				},
+				Config: cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(address, "token"),
+					testIDChanged(address, &first),
+					func(s *terraform.State) error {
+						id := s.RootModule().Resources[address].Primary.Attributes["id"]
+						token, err := testReverseProxyToken(id)
+						if err != nil {
+							return err
+						}
+						if token.Revoked {
+							return fmt.Errorf("the replacement token %s is revoked", id)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
 func Test_Drift_DNSRecord(t *testing.T) {
 	testE2E(t)
 	rName := "d" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)

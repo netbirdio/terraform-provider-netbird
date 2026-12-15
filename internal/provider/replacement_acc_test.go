@@ -174,6 +174,28 @@ func Test_Replace_TokenName(t *testing.T) {
 	)
 }
 
+func Test_Replace_ReverseProxyTokenName(t *testing.T) {
+	testE2E(t)
+	rName := "r" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	address := "netbird_reverse_proxy_token." + rName
+	replaceCase(t, address,
+		testReverseProxyTokenResource(rName, rName, ""),
+		testReverseProxyTokenResource(rName, rName+"-renamed", ""),
+		resource.TestCheckResourceAttr(address, "name", rName+"-renamed"),
+	)
+}
+
+func Test_Replace_ReverseProxyTokenLifetime(t *testing.T) {
+	testE2E(t)
+	rName := "r" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	address := "netbird_reverse_proxy_token." + rName
+	replaceCase(t, address,
+		testReverseProxyTokenResource(rName, rName, "expires_in = 3600"),
+		testReverseProxyTokenResource(rName, rName, "expires_in = 7200"),
+		resource.TestCheckResourceAttr(address, "expires_in", "7200"),
+	)
+}
+
 // Test_Replace_TokenUser moves a token from one service user to another. The
 // token belongs to the user, so this is a different object by definition, and
 // the second user has to exist before the token can point at it.
