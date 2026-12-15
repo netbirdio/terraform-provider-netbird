@@ -55,7 +55,9 @@ func (r *ReverseProxyToken) Schema(ctx context.Context, req resource.SchemaReque
 		Description: "Create and revoke account-scoped reverse proxy access tokens",
 		MarkdownDescription: `Create and revoke account-scoped reverse proxy access tokens. A self-hosted ` + "`netbird proxy`" + ` instance uses such a token to register with the management server.
 
-The management API has no way to change a token, so every change replaces it, and destroying the resource revokes the token. A revoked token stays in the API's list with ` + "`revoked`" + ` set; this resource treats it as gone and plans a new one. Revoking a token disconnects every proxy that authenticated with it, so use ` + "`create_before_destroy`" + ` and hand the new token to the proxy before the old one is revoked.`,
+The management API has no way to change a token, so every change replaces it, and destroying the resource revokes the token. A revoked token stays in the API's list with ` + "`revoked`" + ` set; this resource treats it as gone and plans a new one. Revoking a token disconnects every proxy that authenticated with it. ` + "`create_before_destroy`" + ` only orders the two steps within one apply: the old token is revoked in the same apply that creates the new one, so the proxies stay disconnected until the new token reaches them by a separate rollout.
+
+An expired token stays in state, as with ` + "`netbird_token`" + `; Terraform plans no replacement when it expires, so rotate it before ` + "`expires_at`" + `, for example by changing ` + "`name`" + ` or with ` + "`replace_triggered_by`" + `.`,
 
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -71,9 +73,12 @@ The management API has no way to change a token, so every change replaces it, an
 			},
 			"expires_in": schema.Int64Attribute{
 				Optional:            true,
-				MarkdownDescription: "Token lifetime in seconds. Leave unset for a token that never expires.",
+				MarkdownDescription: "Token lifetime in seconds, at most 2147483647 (about 68 years). Leave unset for a token that never expires.",
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
-				Validators:          []validator.Int64{int64validator.AtLeast(1)},
+				// The upper bound keeps the value within int on 32-bit builds, where
+				// a larger value would wrap before it reaches the API, and far below
+				// the point where the server's time.Duration overflows.
+				Validators: []validator.Int64{int64validator.Between(1, math.MaxInt32)},
 			},
 			"expires_at": schema.StringAttribute{
 				Computed:            true,

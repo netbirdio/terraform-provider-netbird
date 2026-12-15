@@ -4,14 +4,17 @@ page_title: "netbird_reverse_proxy_token Resource - netbird"
 subcategory: ""
 description: |-
   Create and revoke account-scoped reverse proxy access tokens. A self-hosted netbird proxy instance uses such a token to register with the management server.
-  The management API has no way to change a token, so every change replaces it, and destroying the resource revokes the token. A revoked token stays in the API's list with revoked set; this resource treats it as gone and plans a new one. Revoking a token disconnects every proxy that authenticated with it, so use create_before_destroy and hand the new token to the proxy before the old one is revoked.
+  The management API has no way to change a token, so every change replaces it, and destroying the resource revokes the token. A revoked token stays in the API's list with revoked set; this resource treats it as gone and plans a new one. Revoking a token disconnects every proxy that authenticated with it. create_before_destroy only orders the two steps within one apply: the old token is revoked in the same apply that creates the new one, so the proxies stay disconnected until the new token reaches them by a separate rollout.
+  An expired token stays in state, as with netbird_token; Terraform plans no replacement when it expires, so rotate it before expires_at, for example by changing name or with replace_triggered_by.
 ---
 
 # netbird_reverse_proxy_token (Resource)
 
 Create and revoke account-scoped reverse proxy access tokens. A self-hosted `netbird proxy` instance uses such a token to register with the management server.
 
-The management API has no way to change a token, so every change replaces it, and destroying the resource revokes the token. A revoked token stays in the API's list with `revoked` set; this resource treats it as gone and plans a new one. Revoking a token disconnects every proxy that authenticated with it, so use `create_before_destroy` and hand the new token to the proxy before the old one is revoked.
+The management API has no way to change a token, so every change replaces it, and destroying the resource revokes the token. A revoked token stays in the API's list with `revoked` set; this resource treats it as gone and plans a new one. Revoking a token disconnects every proxy that authenticated with it. `create_before_destroy` only orders the two steps within one apply: the old token is revoked in the same apply that creates the new one, so the proxies stay disconnected until the new token reaches them by a separate rollout.
+
+An expired token stays in state, as with `netbird_token`; Terraform plans no replacement when it expires, so rotate it before `expires_at`, for example by changing `name` or with `replace_triggered_by`.
 
 ## Example Usage
 
@@ -20,8 +23,9 @@ resource "netbird_reverse_proxy_token" "example" {
   name       = "proxy-eu1"
   expires_in = 7776000 # 90 days
 
-  # Revoking a token disconnects the proxies that use it, so issue the new
-  # one first and hand it to the proxy before the old one goes.
+  # Replacing the token revokes the old one in the same apply, which
+  # disconnects the proxies that use it until they get the new token.
+  # create_before_destroy at least issues the new one before the revoke.
   lifecycle {
     create_before_destroy = true
   }
@@ -37,7 +41,7 @@ resource "netbird_reverse_proxy_token" "example" {
 
 ### Optional
 
-- `expires_in` (Number) Token lifetime in seconds. Leave unset for a token that never expires.
+- `expires_in` (Number) Token lifetime in seconds, at most 2147483647 (about 68 years). Leave unset for a token that never expires.
 
 ### Read-Only
 

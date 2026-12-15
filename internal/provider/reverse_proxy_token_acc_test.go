@@ -102,7 +102,7 @@ func Test_ReverseProxyToken_NeverExpires(t *testing.T) {
 	})
 }
 
-func Test_ReverseProxyToken_RejectsZeroLifetime(t *testing.T) {
+func Test_ReverseProxyToken_RejectsInvalidLifetime(t *testing.T) {
 	testE2E(t)
 	rName := "pt" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
 	resource.Test(t, resource.TestCase{
@@ -113,6 +113,11 @@ func Test_ReverseProxyToken_RejectsZeroLifetime(t *testing.T) {
 				// 0 means "never" to the API, which unset already says; one
 				// spelling keeps imports from flipping between the two.
 				Config:      testReverseProxyTokenResource(rName, rName, "expires_in = 0"),
+				ExpectError: regexp.MustCompile(`expires_in`),
+			},
+			{
+				// One past the int range of 32-bit builds.
+				Config:      testReverseProxyTokenResource(rName, rName, "expires_in = 2147483648"),
 				ExpectError: regexp.MustCompile(`expires_in`),
 			},
 		},
@@ -144,8 +149,13 @@ func testCheckReverseProxyTokenRevoked(id *string) resource.TestCheckFunc {
 		if err != nil {
 			return err
 		}
+		// Destroy revokes, and the server keeps revoked tokens in the list, so a
+		// token missing from it means something deleted it instead.
 		idx := slices.IndexFunc(tokens, func(t api.ProxyToken) bool { return t.Id == *id })
-		if idx >= 0 && !tokens[idx].Revoked {
+		if idx < 0 {
+			return fmt.Errorf("reverse proxy token %s is missing from the list after destroy, expected it to be listed as revoked", *id)
+		}
+		if !tokens[idx].Revoked {
 			return fmt.Errorf("reverse proxy token %s is still active on the management server after destroy", *id)
 		}
 		return nil
