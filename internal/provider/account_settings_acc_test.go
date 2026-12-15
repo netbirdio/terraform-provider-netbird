@@ -4,14 +4,18 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
+	netbird "github.com/netbirdio/netbird/shared/management/client/rest"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
@@ -155,6 +159,189 @@ func Test_Account_Update_KeepsUnmodeledSettings(t *testing.T) {
 			},
 		},
 	})
+}
+
+// Test_Account_PeerHostnameCollisionRejected turns the setting on and off and
+// checks the server holds it, then checks the server acts on it: with the
+// setting on, renaming peer1 to peer2's name must fail instead of giving peer1
+// a suffixed DNS label.
+func Test_Account_PeerHostnameCollisionRejected(t *testing.T) {
+	env := testE2E(t)
+	rName := "acc" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	rNameFull := "netbird_account_settings." + rName
+	dataSourceName := "data.netbird_account_settings." + rName
+	peer1 := testPeerID(t, "peer1")
+	original, err := testAccountSettings(env.AccountID)
+	if err != nil {
+		t.Fatalf("could not read the account's settings: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := setAccountPeerHostnameCollisionRejected(env.AccountID, valOr(original.PeerHostnameCollisionRejected, false)); err != nil {
+			t.Errorf("could not restore peer_hostname_collision_rejected: %v", err)
+		}
+	})
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		// Account settings are a singleton with a no-op Delete: destroying the
+		// resource must leave the last applied value on the server.
+		CheckDestroy: testCheckAccountPeerHostnameCollisionRejected(env.AccountID, false),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccountResourceWithPeerHostnameCollisionRejected(rName, true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "id", env.AccountID),
+					resource.TestCheckResourceAttr(rNameFull, "peer_hostname_collision_rejected", "true"),
+					resource.TestCheckResourceAttr(dataSourceName, "peer_hostname_collision_rejected", "true"),
+					testCheckAccountPeerHostnameCollisionRejected(env.AccountID, true),
+					testCheckPeerRenameRejected(peer1, "peer2"),
+				),
+			},
+			{
+				Config:           testAccountResourceWithPeerHostnameCollisionRejected(rName, false),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "peer_hostname_collision_rejected", "false"),
+					resource.TestCheckResourceAttr(dataSourceName, "peer_hostname_collision_rejected", "false"),
+					testCheckAccountPeerHostnameCollisionRejected(env.AccountID, false),
+				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// Test_Account_PeerHostnameCollisionRejected_Unset checks that a configuration
+// without the attribute keeps a value set elsewhere, since the server rebuilds
+// the settings from the update request.
+func Test_Account_PeerHostnameCollisionRejected_Unset(t *testing.T) {
+	env := testE2E(t)
+	rName := "acc" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	rNameFull := "netbird_account_settings." + rName
+	original, err := testAccountSettings(env.AccountID)
+	if err != nil {
+		t.Fatalf("could not read the account's settings: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := setAccountPeerHostnameCollisionRejected(env.AccountID, valOr(original.PeerHostnameCollisionRejected, false)); err != nil {
+			t.Errorf("could not restore peer_hostname_collision_rejected: %v", err)
+		}
+	})
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		// The value set outside the configuration must survive the no-op Delete.
+		CheckDestroy: testCheckAccountPeerHostnameCollisionRejected(env.AccountID, true),
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					if err := setAccountPeerHostnameCollisionRejected(env.AccountID, true); err != nil {
+						t.Fatalf("could not set peer_hostname_collision_rejected: %v", err)
+					}
+				},
+				Config: testAccountResourceWithJWT(rName, true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "peer_hostname_collision_rejected", "true"),
+					testCheckAccountPeerHostnameCollisionRejected(env.AccountID, true),
+				),
+			},
+			{
+				Config:           testAccountResourceWithJWT(rName, false),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "peer_hostname_collision_rejected", "true"),
+					testCheckAccountPeerHostnameCollisionRejected(env.AccountID, true),
+				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func testCheckAccountPeerHostnameCollisionRejected(accountID string, expected bool) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		settings, err := testAccountSettings(accountID)
+		if err != nil {
+			return err
+		}
+		if settings.PeerHostnameCollisionRejected == nil {
+			return fmt.Errorf("peer_hostname_collision_rejected is null on the server, expected %t", expected)
+		}
+		if *settings.PeerHostnameCollisionRejected != expected {
+			return fmt.Errorf("peer_hostname_collision_rejected is %t on the server, expected %t",
+				*settings.PeerHostnameCollisionRejected, expected)
+		}
+		return nil
+	}
+}
+
+// testCheckPeerRenameRejected renames one shared peer fixture to another's name
+// and expects the server to refuse with its hostname-in-use error; any other
+// error fails the check. The fixtures are read-only for the rest of the run, so
+// if the rename goes through anyway the check restores the name before it
+// reports the failure.
+func testCheckPeerRenameRejected(id, takenName string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		ctx := context.Background()
+		p, err := testClient().Peers.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		rename := func(name string) error {
+			_, err := testClient().Peers.Update(ctx, id, api.PeerRequest{
+				Name: name, SshEnabled: p.SshEnabled, LoginExpirationEnabled: p.LoginExpirationEnabled,
+			})
+			return err
+		}
+		err = rename(takenName)
+		if err == nil {
+			if err := rename(p.Name); err != nil {
+				return fmt.Errorf("renaming %s to %q went through, and restoring the name failed: %w", p.Name, takenName, err)
+			}
+			return fmt.Errorf("renaming %s to the taken name %q went through, expected the server to reject it", p.Name, takenName)
+		}
+		// Management answers a taken name with PermissionDenied (HTTP 403) and
+		// "peer with hostname ... is already registered".
+		var apiErr *netbird.APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden ||
+			!strings.Contains(apiErr.Message, "already registered") {
+			return fmt.Errorf("renaming %s to the taken name %q failed for another reason: %w", p.Name, takenName, err)
+		}
+		return nil
+	}
+}
+
+// setAccountPeerHostnameCollisionRejected sets the value through the API,
+// starting from the account's current settings for the same reason as
+// setUnmodeledAccountSettings.
+func setAccountPeerHostnameCollisionRejected(accountID string, value bool) error {
+	settings, err := testAccountSettings(accountID)
+	if err != nil {
+		return err
+	}
+	settings.PeerHostnameCollisionRejected = &value
+	settings.EmbeddedIdpEnabled = nil
+	settings.LocalAuthDisabled = nil
+	_, err = testClient().Accounts.Update(context.Background(), accountID, api.AccountRequest{Settings: settings})
+	return err
+}
+
+func testAccountResourceWithPeerHostnameCollisionRejected(rName string, enabled bool) string {
+	return fmt.Sprintf(`resource "netbird_account_settings" "%[1]s" {
+peer_hostname_collision_rejected = %[2]v
+}
+
+data "netbird_account_settings" "%[1]s" {
+depends_on = [netbird_account_settings.%[1]s]
+}`, rName, enabled)
 }
 
 // testAccountSettings reads the account's settings from the server, by ID.
