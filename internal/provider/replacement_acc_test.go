@@ -2,7 +2,7 @@
 
 // Replacement, attribute by attribute.
 //
-// Eighteen attributes across eight resources are marked RequiresReplace, which
+// Nineteen attributes across nine resources are marked RequiresReplace, which
 // is a promise: change one and the object is destroyed and a new one takes its
 // place. lifecycle_acc_test.go checks three of them. The rest are checked here,
 // and the check is in two parts — the plan has to say it is replacing, and the
@@ -78,7 +78,7 @@ func replaceCase(t *testing.T, address, before, after string, then ...resource.T
 	})
 }
 
-// Setup keys carry five of the eighteen, more than any other resource, and each
+// Setup keys carry five of the nineteen, more than any other resource, and each
 // one is a secret that a needless replacement invalidates.
 
 // setupKeyConfig builds a reusable key. Reusable rather than one-off because a
@@ -206,6 +206,27 @@ resource "netbird_token" "%[1]s" {
 	}
 	replaceCase(t, address, cfg(rName+"a"), cfg(rName+"b"),
 		resource.TestCheckResourceAttrPair(address, "user_id", "netbird_user."+rName+"b", "id"),
+	)
+}
+
+// Test_Replace_DNSZoneDomain renames a zone's domain. The server refuses to change
+// it on an existing zone ("zone domain cannot be updated"), so the plan has to
+// replace the zone instead of offering an update that can never apply.
+func Test_Replace_DNSZoneDomain(t *testing.T) {
+	testE2E(t)
+	rName := "r" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	address := "netbird_dns_zone." + rName
+	cfg := func(domain string) string {
+		return fmt.Sprintf(`
+resource "netbird_dns_zone" "%[1]s" {
+  name                = "%[1]s"
+  domain              = "%[2]s"
+  distribution_groups = [%[3]q]
+}
+`, rName, domain, e2eGroupNotAllID())
+	}
+	replaceCase(t, address, cfg(rName+"-old.local"), cfg(rName+"-new.local"),
+		resource.TestCheckResourceAttr(address, "domain", rName+"-new.local"),
 	)
 }
 
