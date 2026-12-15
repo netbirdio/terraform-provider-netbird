@@ -125,6 +125,10 @@ func (d *AccountSettingsDataSource) Schema(ctx context.Context, req datasource.S
 				ElementType:         types.StringType,
 				Computed:            true,
 			},
+			"peer_hostname_collision_rejected": schema.BoolAttribute{
+				MarkdownDescription: "When enabled, registering or renaming a peer to a hostname another peer of the account already uses fails, instead of the peer getting an IP-based suffix. Applies to ephemeral peers as well.",
+				Computed:            true,
+			},
 		},
 	}
 }

@@ -63,6 +63,7 @@ type AccountSettingsModel struct {
 	NetworkTrafficLogsGroups           types.List   `tfsdk:"network_traffic_logs_groups"`
 	PeerExposeEnabled                  types.Bool   `tfsdk:"peer_expose_enabled"`
 	PeerExposeGroups                   types.List   `tfsdk:"peer_expose_groups"`
+	PeerHostnameCollisionRejected      types.Bool   `tfsdk:"peer_hostname_collision_rejected"`
 }
 
 func (r *AccountSettings) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -210,6 +211,12 @@ func (r *AccountSettings) Schema(ctx context.Context, req resource.SchemaRequest
 				Computed:            true,
 				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 			},
+			"peer_hostname_collision_rejected": schema.BoolAttribute{
+				MarkdownDescription: "When enabled, registering or renaming a peer to a hostname another peer of the account already uses fails, instead of the peer getting an IP-based suffix. Applies to ephemeral peers as well.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
 		},
 	}
 }
@@ -267,6 +274,7 @@ func accountAPIToTerraform(ctx context.Context, account *api.Account, data *Acco
 	data.PeerExposeEnabled = types.BoolValue(account.Settings.PeerExposeEnabled)
 	data.PeerExposeGroups, d = sortedStringList(ctx, data.PeerExposeGroups, account.Settings.PeerExposeGroups)
 	ret.Append(d...)
+	data.PeerHostnameCollisionRejected = types.BoolPointerValue(account.Settings.PeerHostnameCollisionRejected)
 	return ret
 }
 
@@ -320,6 +328,7 @@ func accountTerraformToAPI(ctx context.Context, account *api.Account, data Accou
 	settings.LazyConnectionEnabled = boolDefaultPointer(data.LazyConnectionEnabled, account.Settings.LazyConnectionEnabled)
 	settings.PeerExposeEnabled = boolDefault(data.PeerExposeEnabled, account.Settings.PeerExposeEnabled)
 	settings.PeerExposeGroups = stringListDefault(ctx, data.PeerExposeGroups, account.Settings.PeerExposeGroups)
+	settings.PeerHostnameCollisionRejected = boolDefaultPointer(data.PeerHostnameCollisionRejected, account.Settings.PeerHostnameCollisionRejected)
 
 	return api.AccountRequest{Settings: settings}
 }

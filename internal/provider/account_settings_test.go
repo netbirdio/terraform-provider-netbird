@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -67,6 +68,7 @@ func Test_accountAPIToTerraform(t *testing.T) {
 				NetworkTrafficLogsGroups:           types.ListNull(types.StringType),
 				PeerExposeEnabled:                  types.BoolValue(false),
 				PeerExposeGroups:                   types.ListNull(types.StringType),
+				PeerHostnameCollisionRejected:      types.BoolNull(),
 			},
 		},
 		{
@@ -89,6 +91,7 @@ func Test_accountAPIToTerraform(t *testing.T) {
 					RoutingPeerDnsResolutionEnabled: valPtr(true),
 					PeerExposeEnabled:               true,
 					PeerExposeGroups:                []string{"group1"},
+					PeerHostnameCollisionRejected:   valPtr(true),
 					Extra: &api.AccountExtraSettings{
 						NetworkTrafficLogsEnabled:          true,
 						NetworkTrafficPacketCounterEnabled: true,
@@ -121,6 +124,7 @@ func Test_accountAPIToTerraform(t *testing.T) {
 				NetworkTrafficLogsGroups:           types.ListValueMust(types.StringType, []attr.Value{types.StringValue("group1")}),
 				PeerExposeEnabled:                  types.BoolValue(true),
 				PeerExposeGroups:                   types.ListValueMust(types.StringType, []attr.Value{types.StringValue("group1")}),
+				PeerHostnameCollisionRejected:      types.BoolValue(true),
 			},
 		},
 	}
@@ -297,6 +301,44 @@ func Test_accountTerraformToAPI(t *testing.T) {
 	}
 }
 
+// Test_accountTerraformToAPI_peerHostnameCollisionRejected covers the three
+// ways the request gets the setting: unset keeps the account's value, and a
+// configured value replaces it in either direction.
+func Test_accountTerraformToAPI_peerHostnameCollisionRejected(t *testing.T) {
+	cases := []struct {
+		name     string
+		current  *bool
+		planned  types.Bool
+		expected *bool
+	}{
+		{name: "unset keeps true", current: valPtr(true), planned: types.BoolNull(), expected: valPtr(true)},
+		{name: "unknown keeps true", current: valPtr(true), planned: types.BoolUnknown(), expected: valPtr(true)},
+		{name: "unset on an old server", current: nil, planned: types.BoolNull(), expected: nil},
+		{name: "enable", current: valPtr(false), planned: types.BoolValue(true), expected: valPtr(true)},
+		{name: "disable", current: valPtr(true), planned: types.BoolValue(false), expected: valPtr(false)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			account := &api.Account{Id: "a", Settings: api.AccountSettings{PeerHostnameCollisionRejected: c.current}}
+			data := AccountSettingsModel{
+				Id:                            types.StringValue("a"),
+				PeerHostnameCollisionRejected: c.planned,
+			}
+			out := accountTerraformToAPI(context.Background(), account, data).Settings.PeerHostnameCollisionRejected
+			if !reflect.DeepEqual(out, c.expected) {
+				t.Fatalf("expected %v, found %v", fmtBoolPtr(c.expected), fmtBoolPtr(out))
+			}
+		})
+	}
+}
+
+func fmtBoolPtr(v *bool) string {
+	if v == nil {
+		return "nil"
+	}
+	return fmt.Sprint(*v)
+}
+
 func Test_accountTerraformToAPI_keepsUnmodeledSettings(t *testing.T) {
 	enabled := true
 	groups := []string{"group6"}
@@ -304,17 +346,16 @@ func Test_accountTerraformToAPI_keepsUnmodeledSettings(t *testing.T) {
 	account := &api.Account{
 		Id: "a",
 		Settings: api.AccountSettings{
-			AgentNetworkOnly:              &enabled,
-			AutoUpdateAlways:              &enabled,
-			DashboardFeatures:             &api.AccountDashboardFeatures{AgentNetwork: &enabled},
-			EmbeddedIdpEnabled:            &enabled,
-			LocalAuthDisabled:             &enabled,
-			Ipv6EnabledGroups:             &groups,
-			LocalMfaEnabled:               &enabled,
-			MetricsPushEnabled:            &enabled,
-			NetworkRangeV6:                &v6Range,
-			PeerHostnameCollisionRejected: &enabled,
-			Extra:                         &api.AccountExtraSettings{UserEmailMappingEnabled: &enabled},
+			AgentNetworkOnly:   &enabled,
+			AutoUpdateAlways:   &enabled,
+			DashboardFeatures:  &api.AccountDashboardFeatures{AgentNetwork: &enabled},
+			EmbeddedIdpEnabled: &enabled,
+			LocalAuthDisabled:  &enabled,
+			Ipv6EnabledGroups:  &groups,
+			LocalMfaEnabled:    &enabled,
+			MetricsPushEnabled: &enabled,
+			NetworkRangeV6:     &v6Range,
+			Extra:              &api.AccountExtraSettings{UserEmailMappingEnabled: &enabled},
 		},
 	}
 	data := AccountSettingsModel{
@@ -337,7 +378,6 @@ func Test_accountTerraformToAPI_keepsUnmodeledSettings(t *testing.T) {
 		"local_mfa_enabled":                out.LocalMfaEnabled,
 		"metrics_push_enabled":             out.MetricsPushEnabled,
 		"dashboard_features.agent_network": dashboardAgentNetwork(out.DashboardFeatures),
-		"peer_hostname_collision_rejected": out.PeerHostnameCollisionRejected,
 		"extra.user_email_mapping_enabled": out.Extra.UserEmailMappingEnabled,
 	} {
 		if v == nil || !*v {
