@@ -4,14 +4,18 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
+	netbird "github.com/netbirdio/netbird/shared/management/client/rest"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
@@ -230,6 +234,8 @@ func Test_Account_PeerHostnameCollisionRejected_Unset(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testEnsureManagementRunning(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		// The value set outside the configuration must survive the no-op Delete.
+		CheckDestroy: testCheckAccountPeerHostnameCollisionRejected(env.AccountID, true),
 		Steps: []resource.TestStep{
 			{
 				PreConfig: func() {
@@ -250,6 +256,11 @@ func Test_Account_PeerHostnameCollisionRejected_Unset(t *testing.T) {
 					resource.TestCheckResourceAttr(rNameFull, "peer_hostname_collision_rejected", "true"),
 					testCheckAccountPeerHostnameCollisionRejected(env.AccountID, true),
 				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -273,9 +284,10 @@ func testCheckAccountPeerHostnameCollisionRejected(accountID string, expected bo
 }
 
 // testCheckPeerRenameRejected renames one shared peer fixture to another's name
-// and expects the server to refuse. The fixtures are read-only for the rest of
-// the run, so if the rename goes through anyway the check restores the name
-// before it reports the failure.
+// and expects the server to refuse with its hostname-in-use error; any other
+// error fails the check. The fixtures are read-only for the rest of the run, so
+// if the rename goes through anyway the check restores the name before it
+// reports the failure.
 func testCheckPeerRenameRejected(id, takenName string) resource.TestCheckFunc {
 	return func(*terraform.State) error {
 		ctx := context.Background()
@@ -289,11 +301,19 @@ func testCheckPeerRenameRejected(id, takenName string) resource.TestCheckFunc {
 			})
 			return err
 		}
-		if err := rename(takenName); err == nil {
+		err = rename(takenName)
+		if err == nil {
 			if err := rename(p.Name); err != nil {
 				return fmt.Errorf("renaming %s to %q went through, and restoring the name failed: %w", p.Name, takenName, err)
 			}
 			return fmt.Errorf("renaming %s to the taken name %q went through, expected the server to reject it", p.Name, takenName)
+		}
+		// Management answers a taken name with PermissionDenied (HTTP 403) and
+		// "peer with hostname ... is already registered".
+		var apiErr *netbird.APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden ||
+			!strings.Contains(apiErr.Message, "already registered") {
+			return fmt.Errorf("renaming %s to the taken name %q failed for another reason: %w", p.Name, takenName, err)
 		}
 		return nil
 	}
