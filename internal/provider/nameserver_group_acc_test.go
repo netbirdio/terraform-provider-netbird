@@ -5,6 +5,8 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -127,6 +129,70 @@ func Test_NameserverGroup_Update(t *testing.T) {
 	})
 }
 
+// Test_NameserverGroup_MoreThanThreeNameservers covers a list longer than three.
+// The server checks the count and no longer caps it, so such a list has to reach
+// the server whole, come back in order, and grow in place.
+func Test_NameserverGroup_MoreThanThreeNameservers(t *testing.T) {
+	testE2E(t)
+	rName := "g" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	rNameFull := "netbird_nameserver_group." + rName
+	groups := fmt.Sprintf("[%q]", e2eGroupAllID())
+	four := []string{"10.53.0.1", "10.53.0.2", "10.53.0.3", "10.53.0.4"}
+	five := append(slices.Clone(four), "10.53.0.5")
+	var createdID string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testCheckGone(testClient().DNS.GetNameserverGroup, &createdID),
+		Steps: []resource.TestStep{
+			{
+				ResourceName: rName,
+				Config:       testNameserverGroupResourceWithServers(rName, four, groups),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testRecordID(rNameFull, &createdID),
+					resource.TestCheckResourceAttr(rNameFull, "nameservers.#", "4"),
+					resource.TestCheckResourceAttr(rNameFull, "nameservers.3.ip", four[3]),
+					testCheckNameserverGroupServers(rNameFull, four),
+				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				ResourceName: rName,
+				Config:       testNameserverGroupResourceWithServers(rName, five, groups),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr(rNameFull, "id", &createdID),
+					resource.TestCheckResourceAttr(rNameFull, "nameservers.#", "5"),
+					testCheckNameserverGroupServers(rNameFull, five),
+				),
+			},
+		},
+	})
+}
+
+// testCheckNameserverGroupServers asserts that the server holds exactly these
+// nameserver addresses for the group, in this order.
+func testCheckNameserverGroupServers(rNameFull string, want []string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		gID := s.RootModule().Resources[rNameFull].Primary.Attributes["id"]
+		nsGroup, err := testClient().DNS.GetNameserverGroup(context.Background(), gID)
+		if err != nil {
+			return fmt.Errorf("get nameserver group %s: %w", gID, err)
+		}
+		got := make([]string, 0, len(nsGroup.Nameservers))
+		for _, ns := range nsGroup.Nameservers {
+			got = append(got, ns.Ip)
+		}
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("NameserverGroup Nameservers mismatch, expected %v, found %v on management server", want, got)
+		}
+		return nil
+	}
+}
+
 // ns_type is always "udp": it is the schema default and the only transport the
 // nameserver API accepts today.
 
@@ -142,4 +208,22 @@ func testNameserverGroupResource(rName, ip, port, groups string) string {
 	]
 	groups = %s
 }`, rName, rName, ip, port, groups)
+}
+
+func testNameserverGroupResourceWithServers(rName string, ips []string, groups string) string {
+	var servers strings.Builder
+	for _, ip := range ips {
+		fmt.Fprintf(&servers, `
+		{
+			ip = %q
+			ns_type = "udp"
+			port = 53
+		},`, ip)
+	}
+	return fmt.Sprintf(`resource "netbird_nameserver_group" "%s" {
+	name = "%s"
+	nameservers = [%s
+	]
+	groups = %s
+}`, rName, rName, servers.String(), groups)
 }

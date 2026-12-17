@@ -122,7 +122,7 @@ func (r *NameserverGroup) Schema(ctx context.Context, req resource.SchemaRequest
 					},
 				},
 				Required:   true,
-				Validators: []validator.List{listvalidator.SizeBetween(1, 3)},
+				Validators: []validator.List{listvalidator.SizeAtLeast(1)},
 			},
 			"enabled": schema.BoolAttribute{
 				MarkdownDescription: "Nameserver group status",

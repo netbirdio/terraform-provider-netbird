@@ -2,11 +2,16 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
@@ -169,6 +174,59 @@ func Test_nameserverGroupTerraformToAPI(t *testing.T) {
 
 		if !reflect.DeepEqual(out, c.expected) {
 			t.Fatalf("Expected:\n%#v\nFound:\n%#v", c.expected, out)
+		}
+	}
+}
+
+// How many nameservers a group may hold is for the management server to decide:
+// releases that cap the list reject a longer one on apply. The schema only rules
+// out the empty list, which no server accepts.
+func Test_nameserverGroupSchemaNameserverCount(t *testing.T) {
+	ctx := context.Background()
+
+	var schemaResp resource.SchemaResponse
+	(&NameserverGroup{}).Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+	if schemaResp.Diagnostics.HasError() {
+		t.Fatalf("Schema returned errors: %v", schemaResp.Diagnostics)
+	}
+
+	nameservers, ok := schemaResp.Schema.Attributes["nameservers"].(schema.ListNestedAttribute)
+	if !ok {
+		t.Fatalf("Expected nameservers to be a list nested attribute, got %T", schemaResp.Schema.Attributes["nameservers"])
+	}
+
+	cases := []struct {
+		count int
+		valid bool
+	}{
+		{count: 0, valid: false},
+		{count: 1, valid: true},
+		{count: 3, valid: true},
+		{count: 4, valid: true},
+		{count: 16, valid: true},
+	}
+
+	for _, c := range cases {
+		elems := make([]attr.Value, c.count)
+		for i := range elems {
+			elems[i] = types.ObjectValueMust(nsObjAttrs, map[string]attr.Value{
+				"ip":      types.StringValue(fmt.Sprintf("10.0.0.%d", i+1)),
+				"ns_type": types.StringValue("udp"),
+				"port":    types.Int32Value(53),
+			})
+		}
+
+		req := validator.ListRequest{
+			Path:        path.Root("nameservers"),
+			ConfigValue: types.ListValueMust(types.ObjectType{AttrTypes: nsObjAttrs}, elems),
+		}
+		var resp validator.ListResponse
+		for _, v := range nameservers.Validators {
+			v.ValidateList(ctx, req, &resp)
+		}
+
+		if resp.Diagnostics.HasError() == c.valid {
+			t.Errorf("Expected valid=%t for %d nameservers, found diagnostics: %v", c.valid, c.count, resp.Diagnostics)
 		}
 	}
 }
