@@ -129,8 +129,8 @@ func Test_NameserverGroup_Update(t *testing.T) {
 	})
 }
 
-// A group takes any number of nameservers above zero: the count is checked by
-// the server, which no longer caps it, so a list longer than three has to reach
+// Test_NameserverGroup_MoreThanThreeNameservers covers a list longer than three.
+// The server checks the count and no longer caps it, so such a list has to reach
 // the server whole, come back in order, and grow in place.
 func Test_NameserverGroup_MoreThanThreeNameservers(t *testing.T) {
 	testE2E(t)
@@ -180,7 +180,7 @@ func testCheckNameserverGroupServers(rNameFull string, want []string) resource.T
 		gID := s.RootModule().Resources[rNameFull].Primary.Attributes["id"]
 		nsGroup, err := testClient().DNS.GetNameserverGroup(context.Background(), gID)
 		if err != nil {
-			return err
+			return fmt.Errorf("get nameserver group %s: %w", gID, err)
 		}
 		got := make([]string, 0, len(nsGroup.Nameservers))
 		for _, ns := range nsGroup.Nameservers {
