@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -48,30 +49,34 @@ type ReverseProxyServiceModel struct {
 	AccessRestrictions types.Object `tfsdk:"access_restrictions"`
 }
 
+const targetAccessActionInherit = string(api.ServiceTargetAccessActionInherit)
+
 // ReverseProxyServiceTargetModel describes a service target.
 type ReverseProxyServiceTargetModel struct {
-	TargetId   types.String `tfsdk:"target_id"`
-	TargetType types.String `tfsdk:"target_type"`
-	Host       types.String `tfsdk:"host"`
-	Port       types.Int64  `tfsdk:"port"`
-	Protocol   types.String `tfsdk:"protocol"`
-	Path       types.String `tfsdk:"path"`
-	Enabled    types.Bool   `tfsdk:"enabled"`
-	Options    types.Object `tfsdk:"options"`
+	TargetId     types.String `tfsdk:"target_id"`
+	TargetType   types.String `tfsdk:"target_type"`
+	Host         types.String `tfsdk:"host"`
+	Port         types.Int64  `tfsdk:"port"`
+	Protocol     types.String `tfsdk:"protocol"`
+	Path         types.String `tfsdk:"path"`
+	AccessAction types.String `tfsdk:"access_action"`
+	Enabled      types.Bool   `tfsdk:"enabled"`
+	Options      types.Object `tfsdk:"options"`
 }
 
 // TFType returns the Terraform object type for service targets.
 func (m ReverseProxyServiceTargetModel) TFType() types.ObjectType {
 	return types.ObjectType{
 		AttrTypes: map[string]attr.Type{
-			"target_id":   types.StringType,
-			"target_type": types.StringType,
-			"host":        types.StringType,
-			"port":        types.Int64Type,
-			"protocol":    types.StringType,
-			"path":        types.StringType,
-			"enabled":     types.BoolType,
-			"options":     ReverseProxyTargetOptionsModel{}.TFType(),
+			"target_id":     types.StringType,
+			"target_type":   types.StringType,
+			"host":          types.StringType,
+			"port":          types.Int64Type,
+			"protocol":      types.StringType,
+			"path":          types.StringType,
+			"access_action": types.StringType,
+			"enabled":       types.BoolType,
+			"options":       ReverseProxyTargetOptionsModel{}.TFType(),
 		},
 	}
 }
@@ -322,6 +327,17 @@ func (r *ReverseProxyService) Schema(ctx context.Context, req resource.SchemaReq
 							MarkdownDescription: "URL path prefix for this target. Defaults to \"/\" if omitted.",
 							Optional:            true,
 							Computed:            true,
+						},
+						"access_action": schema.StringAttribute{
+							MarkdownDescription: "Access action applied to requests routed to this target (HTTP only): \"inherit\" uses the service authentication, \"bypass\" skips it, \"block\" denies access. Defaults to \"inherit\".",
+							Optional:            true,
+							Computed:            true,
+							Default:             stringdefault.StaticString(targetAccessActionInherit),
+							Validators: []validator.String{stringvalidator.OneOf(
+								targetAccessActionInherit,
+								string(api.ServiceTargetAccessActionBypass),
+								string(api.ServiceTargetAccessActionBlock),
+							)},
 						},
 						"enabled": schema.BoolAttribute{
 							MarkdownDescription: "Whether this target is enabled",
@@ -640,6 +656,12 @@ func reverseProxyServiceAPIToTerraform(ctx context.Context, svc *api.Service, da
 			Path:       types.StringPointerValue(t.Path),
 			Options:    opts,
 		}
+		// Management releases without per-target access actions omit the field, which
+		// matches the default.
+		target.AccessAction = types.StringValue(targetAccessActionInherit)
+		if t.AccessAction != nil {
+			target.AccessAction = types.StringValue(string(*t.AccessAction))
+		}
 		targets = append(targets, target)
 	}
 	data.Targets, d = types.ListValueFrom(ctx, ReverseProxyServiceTargetModel{}.TFType(), targets)
@@ -821,7 +843,8 @@ func preserveAuthSecrets(priorAuth, currentAuth types.Object) (types.Object, dia
 
 // preserveTargetPlanValues keeps the user's planned host/path/options values in targets
 // since the API may override them (e.g. resolving host from the peer's IP).
-// Targets are matched by target_id to handle potential reordering by the API.
+// Targets are matched by target_id and path to handle potential reordering by the API,
+// see matchPlanTarget.
 func preserveTargetPlanValues(ctx context.Context, planTargets, apiTargets types.List) (types.List, diag.Diagnostics) {
 	var ret diag.Diagnostics
 
@@ -836,13 +859,8 @@ func preserveTargetPlanValues(ctx context.Context, planTargets, apiTargets types
 		return apiTargets, ret
 	}
 
-	planByID := make(map[string]ReverseProxyServiceTargetModel, len(planModels))
-	for _, p := range planModels {
-		planByID[p.TargetId.ValueString()] = p
-	}
-
 	for i, apiModel := range apiModels {
-		planModel, ok := planByID[apiModel.TargetId.ValueString()]
+		planModel, ok := matchPlanTarget(planModels, apiModel)
 		if !ok {
 			continue
 		}
@@ -860,6 +878,51 @@ func preserveTargetPlanValues(ctx context.Context, planTargets, apiTargets types
 	result, d := types.ListValueFrom(ctx, ReverseProxyServiceTargetModel{}.TFType(), apiModels)
 	ret.Append(d...)
 	return result, ret
+}
+
+// matchPlanTarget finds the planned target an API target was built from. Several targets
+// can share a target_id when they route different paths to the same backend, so the path
+// disambiguates them. The exact path wins, so an omitted path and "/" stay distinct; the
+// normalized path and then target_id alone are only trusted when they are unambiguous.
+func matchPlanTarget(planModels []ReverseProxyServiceTargetModel, apiModel ReverseProxyServiceTargetModel) (ReverseProxyServiceTargetModel, bool) {
+	var byID, byNormalizedPath []ReverseProxyServiceTargetModel
+	for _, p := range planModels {
+		if p.TargetId.ValueString() != apiModel.TargetId.ValueString() {
+			continue
+		}
+		if plannedPath(p.Path).Equal(apiModel.Path) {
+			return p, true
+		}
+		if targetPath(p.Path) == targetPath(apiModel.Path) {
+			byNormalizedPath = append(byNormalizedPath, p)
+		}
+		byID = append(byID, p)
+	}
+
+	if len(byNormalizedPath) == 1 {
+		return byNormalizedPath[0], true
+	}
+	if len(byID) == 1 {
+		return byID[0], true
+	}
+	return ReverseProxyServiceTargetModel{}, false
+}
+
+// plannedPath maps an unknown planned path to null. Configured values are known by apply
+// time, so an unknown path is an omitted one, which the API reads back as null.
+func plannedPath(path types.String) types.String {
+	if path.IsUnknown() {
+		return types.StringNull()
+	}
+	return path
+}
+
+// targetPath mirrors the API, which routes an unset or empty path as "/".
+func targetPath(path types.String) string {
+	if path.IsNull() || path.IsUnknown() || path.ValueString() == "" {
+		return "/"
+	}
+	return path.ValueString()
 }
 
 func reverseProxyServiceTerraformToAPI(ctx context.Context, data *ReverseProxyServiceModel) (api.ServiceRequest, diag.Diagnostics) {
@@ -912,6 +975,10 @@ func reverseProxyServiceTerraformToAPI(ctx context.Context, data *ReverseProxySe
 		if !t.Path.IsNull() && !t.Path.IsUnknown() {
 			v := t.Path.ValueString()
 			target.Path = &v
+		}
+		if !t.AccessAction.IsNull() && !t.AccessAction.IsUnknown() {
+			v := api.ServiceTargetAccessAction(t.AccessAction.ValueString())
+			target.AccessAction = &v
 		}
 
 		opts, d := targetOptionsTerraformToAPI(ctx, t.Options)
