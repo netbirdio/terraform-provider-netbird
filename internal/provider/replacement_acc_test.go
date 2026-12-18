@@ -2,7 +2,7 @@
 
 // Replacement, attribute by attribute.
 //
-// Eighteen attributes across eight resources are marked RequiresReplace, which
+// Nineteen attributes across nine resources are marked RequiresReplace, which
 // is a promise: change one and the object is destroyed and a new one takes its
 // place. lifecycle_acc_test.go checks three of them. The rest are checked here,
 // and the check is in two parts — the plan has to say it is replacing, and the
@@ -25,6 +25,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 // replaces asserts the plan destroys and recreates the resource rather than
@@ -78,7 +79,7 @@ func replaceCase(t *testing.T, address, before, after string, then ...resource.T
 	})
 }
 
-// Setup keys carry five of the eighteen, more than any other resource, and each
+// Setup keys carry five of the nineteen, more than any other resource, and each
 // one is a secret that a needless replacement invalidates.
 
 // setupKeyConfig builds a reusable key. Reusable rather than one-off because a
@@ -207,6 +208,72 @@ resource "netbird_token" "%[1]s" {
 	replaceCase(t, address, cfg(rName+"a"), cfg(rName+"b"),
 		resource.TestCheckResourceAttrPair(address, "user_id", "netbird_user."+rName+"b", "id"),
 	)
+}
+
+// Test_Replace_DNSZoneDomain renames a zone's domain. The server refuses to change
+// it on an existing zone ("zone domain cannot be updated"), so the plan has to
+// replace the zone instead of offering an update that can never apply.
+//
+// It does not use replaceCase because the server has to be asked as well as the
+// state: the old zone must be gone, the new one must hold the new domain, the
+// zone left at the end must be destroyed, and the replacement must import.
+func Test_Replace_DNSZoneDomain(t *testing.T) {
+	testE2E(t)
+	rName := "r" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
+	address := "netbird_dns_zone." + rName
+	cfg := func(domain string) string {
+		return fmt.Sprintf(`
+resource "netbird_dns_zone" "%[1]s" {
+  name                = "%[1]s"
+  domain              = "%[2]s"
+  distribution_groups = [%[3]q]
+}
+`, rName, domain, e2eGroupNotAllID())
+	}
+	newDomain := rName + "-new.local"
+	var firstID, finalID string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testCheckGone(testClient().DNSZones.GetZone, &finalID),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(rName + "-old.local"),
+				// finalID starts as the first zone so a run that fails before the
+				// replacement still checks that something was destroyed.
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testRecordID(address, &firstID),
+					testRecordID(address, &finalID),
+				),
+			},
+			{
+				Config:           cfg(newDomain),
+				ConfigPlanChecks: replacesResource(address),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testIDChanged(address, &firstID),
+					testRecordID(address, &finalID),
+					resource.TestCheckResourceAttr(address, "domain", newDomain),
+					// The old zone is gone from the server, and the new one holds the new domain.
+					testCheckGone(testClient().DNSZones.GetZone, &firstID),
+					func(*terraform.State) error {
+						zone, err := testClient().DNSZones.GetZone(context.Background(), finalID)
+						if err != nil {
+							return fmt.Errorf("get replacement zone %s: %w", finalID, err)
+						}
+						if zone.Domain != newDomain {
+							return fmt.Errorf("replacement zone %s has domain %q on the server, want %q", finalID, zone.Domain, newDomain)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				ResourceName:      address,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
 }
 
 // Test_Replace_DNSRecordZone moves a record between zones. A record is

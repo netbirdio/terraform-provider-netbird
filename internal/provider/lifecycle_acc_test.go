@@ -4,7 +4,7 @@
 //
 // Two lifecycle behaviours the suite never asserted.
 //
-// Eight resources declare RequiresReplace on 18 attributes between them, which
+// Nine resources declare RequiresReplace on 19 attributes between them, which
 // is a promise that changing one recreates the object rather than updating it.
 // No test checked that, and a provider that quietly updated in place would look
 // identical to one that recreated — the apply succeeds either way. The tests

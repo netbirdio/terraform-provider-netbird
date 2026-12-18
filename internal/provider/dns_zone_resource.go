@@ -72,6 +72,7 @@ func (r *DNSZone) Schema(ctx context.Context, req resource.SchemaRequest, resp *
 				MarkdownDescription: "Zone domain (FQDN)",
 				Required:            true,
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"enabled": schema.BoolAttribute{
 				MarkdownDescription: "DNS Zone status",
