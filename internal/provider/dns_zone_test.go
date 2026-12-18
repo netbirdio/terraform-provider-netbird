@@ -104,7 +104,7 @@ func Test_DNSZone_ReplaceOnChange(t *testing.T) {
 			return stringReplaces(t, a, types.StringValue("old"), types.StringValue("new"), state, plan)
 		}},
 		{attribute: "enabled", replaces: func(a schema.Attribute) bool {
-			for _, m := range a.(schema.BoolAttribute).PlanModifiers {
+			for _, m := range attrAs[schema.BoolAttribute](t, a).PlanModifiers {
 				r := &planmodifier.BoolResponse{PlanValue: types.BoolValue(false)}
 				m.PlanModifyBool(context.Background(), planmodifier.BoolRequest{
 					State: state, Plan: plan, StateValue: types.BoolValue(true), PlanValue: types.BoolValue(false),
@@ -116,7 +116,7 @@ func Test_DNSZone_ReplaceOnChange(t *testing.T) {
 			return false
 		}},
 		{attribute: "enable_search_domain", replaces: func(a schema.Attribute) bool {
-			for _, m := range a.(schema.BoolAttribute).PlanModifiers {
+			for _, m := range attrAs[schema.BoolAttribute](t, a).PlanModifiers {
 				r := &planmodifier.BoolResponse{PlanValue: types.BoolValue(true)}
 				m.PlanModifyBool(context.Background(), planmodifier.BoolRequest{
 					State: state, Plan: plan, StateValue: types.BoolValue(false), PlanValue: types.BoolValue(true),
@@ -128,7 +128,7 @@ func Test_DNSZone_ReplaceOnChange(t *testing.T) {
 			return false
 		}},
 		{attribute: "distribution_groups", replaces: func(a schema.Attribute) bool {
-			for _, m := range a.(schema.SetAttribute).PlanModifiers {
+			for _, m := range attrAs[schema.SetAttribute](t, a).PlanModifiers {
 				r := &planmodifier.SetResponse{PlanValue: groups("g2")}
 				m.PlanModifySet(context.Background(), planmodifier.SetRequest{
 					State: state, Plan: plan, StateValue: groups("g1"), PlanValue: groups("g2"),
@@ -156,7 +156,7 @@ func Test_DNSZone_ReplaceOnChange(t *testing.T) {
 
 func stringReplaces(t *testing.T, a schema.Attribute, from, to types.String, state tfsdk.State, plan tfsdk.Plan) bool {
 	t.Helper()
-	for _, m := range a.(schema.StringAttribute).PlanModifiers {
+	for _, m := range attrAs[schema.StringAttribute](t, a).PlanModifiers {
 		r := &planmodifier.StringResponse{PlanValue: to}
 		m.PlanModifyString(context.Background(), planmodifier.StringRequest{
 			State: state, Plan: plan, StateValue: from, PlanValue: to,
@@ -166,4 +166,15 @@ func stringReplaces(t *testing.T, a schema.Attribute, from, to types.String, sta
 		}
 	}
 	return false
+}
+
+// attrAs asserts the attribute's concrete schema type, failing the test with a
+// message rather than panicking when the schema type changes.
+func attrAs[T schema.Attribute](t *testing.T, a schema.Attribute) T {
+	t.Helper()
+	v, ok := a.(T)
+	if !ok {
+		t.Fatalf("attribute is %T, want %T", a, v)
+	}
+	return v
 }
