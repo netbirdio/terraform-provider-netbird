@@ -135,6 +135,19 @@ func sortedStringListPointer(ctx context.Context, prior types.List, values *[]st
 	return sortedStringList(ctx, prior, *values)
 }
 
+// sortedStringListOmitEmpty is sortedStringList for API slices that are omitted when empty.
+// An omitted slice stays an empty list when prior is one and is null otherwise, so a
+// populated prior that was cleared on the server still shows up as drift.
+func sortedStringListOmitEmpty(ctx context.Context, prior types.List, values *[]string) (types.List, diag.Diagnostics) {
+	if values != nil {
+		return sortedStringList(ctx, prior, *values)
+	}
+	if !prior.IsNull() && !prior.IsUnknown() && len(prior.Elements()) == 0 {
+		return prior, nil
+	}
+	return types.ListNull(types.StringType), nil
+}
+
 // sortedList returns current with its elements sorted, so that the order the API happens to
 // return does not leak into state. When prior holds the same elements in any order it is
 // returned unchanged, which keeps a configured order stable and avoids inconsistent results.

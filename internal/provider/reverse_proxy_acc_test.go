@@ -5,11 +5,14 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+
+	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
 func Test_ReverseProxyClusters_DataSource(t *testing.T) {
@@ -838,7 +841,10 @@ func Test_ReverseProxyService_AccessRestrictions(t *testing.T) {
 		CheckDestroy:             testReverseProxyServiceDestroyed(rName),
 		Steps: []resource.TestStep{
 			{
-				Config: testReverseProxyServiceAccessRestrictions(rName, domain, peerID),
+				Config: testReverseProxyServiceAccessRestrictions(rName, domain, peerID, `{
+    allowed_countries = ["DE", "US"]
+    blocked_cidrs     = ["192.168.0.0/16"]
+  }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrSet(rNameFull, "id"),
 					resource.TestCheckResourceAttr(rNameFull, "access_restrictions.allowed_countries.#", "2"),
@@ -875,6 +881,80 @@ func Test_ReverseProxyService_AccessRestrictions(t *testing.T) {
 	})
 }
 
+// Test_ReverseProxyService_EmptyAccessRestrictions covers configurations the API does not
+// echo back: it omits every empty list, and the whole object once all of them are empty.
+// Each step also has to survive the refresh and empty-plan check that follow its apply.
+func Test_ReverseProxyService_EmptyAccessRestrictions(t *testing.T) {
+	cluster := testRequireProxyCluster(t)
+	rName := "s" + acctest.RandStringFromCharSet(8, acctest.CharSetAlpha)
+	domain := rName + "." + cluster.Address
+	rNameFull := "netbird_reverse_proxy_service." + rName
+	peerID := testPeerID(t, "peer1")
+
+	checkAPI := func(blockedCidrs ...string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			id := s.RootModule().Resources[rNameFull].Primary.Attributes["id"]
+			svc, err := testClient().ReverseProxyServices.Get(context.Background(), id)
+			if err != nil {
+				return fmt.Errorf("get service: %w", err)
+			}
+			got := valOr(svc.AccessRestrictions, api.AccessRestrictions{})
+			if cidrs := valOr(got.BlockedCidrs, nil); !slices.Equal(cidrs, blockedCidrs) {
+				return fmt.Errorf("blocked CIDRs on the server: got %v, want %v", cidrs, blockedCidrs)
+			}
+			if n := len(valOr(got.AllowedCidrs, nil)) + len(valOr(got.AllowedCountries, nil)) + len(valOr(got.BlockedCountries, nil)); n != 0 {
+				return fmt.Errorf("expected no other restrictions on the server, got %d", n)
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testEnsureManagementRunning(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testReverseProxyServiceDestroyed(rName),
+		Steps: []resource.TestStep{
+			{
+				Config: testReverseProxyServiceAccessRestrictions(rName, domain, peerID, `{}`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(rNameFull, "id"),
+					// The attribute count is only present for a non-null object.
+					resource.TestCheckResourceAttr(rNameFull, "access_restrictions.%", "4"),
+					resource.TestCheckNoResourceAttr(rNameFull, "access_restrictions.allowed_cidrs.#"),
+					checkAPI(),
+				),
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+				// The API returns nothing for an empty object, so an import cannot
+				// tell it from an omitted one.
+				ImportStateVerifyIgnore: []string{"auth.password_auth.password", "access_restrictions"},
+			},
+			{
+				Config: testReverseProxyServiceAccessRestrictions(rName, domain, peerID, `{ allowed_cidrs = [] }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "access_restrictions.allowed_cidrs.#", "0"),
+					resource.TestCheckNoResourceAttr(rNameFull, "access_restrictions.blocked_cidrs.#"),
+					checkAPI(),
+				),
+			},
+			{
+				Config: testReverseProxyServiceAccessRestrictions(rName, domain, peerID, `{
+    allowed_cidrs = []
+    blocked_cidrs = ["192.168.0.0/16"]
+  }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "access_restrictions.allowed_cidrs.#", "0"),
+					resource.TestCheckResourceAttr(rNameFull, "access_restrictions.blocked_cidrs.0", "192.168.0.0/16"),
+					checkAPI("192.168.0.0/16"),
+				),
+			},
+		},
+	})
+}
+
 func testReverseProxyServiceHeaderAuth(rName, domain, peerID, header, value string) string {
 	return fmt.Sprintf(`
 resource "netbird_reverse_proxy_service" "%s" {
@@ -898,7 +978,7 @@ resource "netbird_reverse_proxy_service" "%s" {
 }`, rName, rName, domain, peerID, header, value)
 }
 
-func testReverseProxyServiceAccessRestrictions(rName, domain, peerID string) string {
+func testReverseProxyServiceAccessRestrictions(rName, domain, peerID, restrictions string) string {
 	return fmt.Sprintf(`
 resource "netbird_reverse_proxy_service" "%s" {
   name   = %q
@@ -918,11 +998,8 @@ resource "netbird_reverse_proxy_service" "%s" {
     }
   }
 
-  access_restrictions = {
-    allowed_countries = ["DE", "US"]
-    blocked_cidrs     = ["192.168.0.0/16"]
-  }
-}`, rName, rName, domain, peerID)
+  access_restrictions = %s
+}`, rName, rName, domain, peerID, restrictions)
 }
 
 func testAccountSettingsPeerExpose(enabled bool, groupID string) string {

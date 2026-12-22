@@ -1398,3 +1398,199 @@ func mustObjectValue(ctx context.Context, attrTypes map[string]attr.Type, val an
 	}
 	return obj
 }
+
+func Test_reverseProxyServiceAPIToTerraform_emptyAccessRestrictions(t *testing.T) {
+	ctx := context.Background()
+	svc := &api.Service{
+		Id:      "svc-ar-empty",
+		Name:    "empty-access-restrictions",
+		Domain:  "ar.example.com",
+		Enabled: true,
+		Targets: []api.ServiceTarget{
+			{
+				TargetId:   "peer1",
+				TargetType: api.ServiceTargetTargetTypePeer,
+				Port:       80,
+				Protocol:   api.ServiceTargetProtocolHttp,
+				Enabled:    true,
+			},
+		},
+		Auth:               api.ServiceAuthConfig{},
+		AccessRestrictions: nil,
+	}
+
+	t.Run("prior state had access_restrictions = {} is preserved as empty object", func(t *testing.T) {
+		out := ReverseProxyServiceModel{
+			AccessRestrictions: types.ObjectValueMust(
+				ReverseProxyAccessRestrictionsModel{}.TFType().AttrTypes,
+				map[string]attr.Value{
+					"allowed_cidrs":     types.ListNull(types.StringType),
+					"blocked_cidrs":     types.ListNull(types.StringType),
+					"allowed_countries": types.ListNull(types.StringType),
+					"blocked_countries": types.ListNull(types.StringType),
+				},
+			),
+		}
+		d := reverseProxyServiceAPIToTerraform(ctx, svc, &out)
+		if d.HasError() {
+			t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+		}
+		if out.AccessRestrictions.IsNull() {
+			t.Fatal("access_restrictions collapsed to null; plan would see an inconsistent result after apply")
+		}
+		attrs := out.AccessRestrictions.Attributes()
+		for _, name := range []string{"allowed_cidrs", "blocked_cidrs", "allowed_countries", "blocked_countries"} {
+			lst, ok := attrs[name].(types.List)
+			if !ok {
+				t.Errorf("%s has unexpected type %T", name, attrs[name])
+				continue
+			}
+			if !lst.IsNull() {
+				t.Errorf("%s should remain null inside the preserved empty object, got %v", name, lst)
+			}
+		}
+	})
+
+	t.Run("prior state omitted access_restrictions stays null", func(t *testing.T) {
+		out := ReverseProxyServiceModel{
+			AccessRestrictions: types.ObjectNull(ReverseProxyAccessRestrictionsModel{}.TFType().AttrTypes),
+		}
+		d := reverseProxyServiceAPIToTerraform(ctx, svc, &out)
+		if d.HasError() {
+			t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+		}
+		if !out.AccessRestrictions.IsNull() {
+			t.Fatal("access_restrictions should stay null when neither prior state nor API populated it")
+		}
+	})
+
+	t.Run("populated api values still map through", func(t *testing.T) {
+		allowed := []string{"10.0.0.0/8"}
+		svcPop := *svc
+		svcPop.AccessRestrictions = &api.AccessRestrictions{AllowedCidrs: &allowed}
+		out := ReverseProxyServiceModel{
+			AccessRestrictions: types.ObjectNull(ReverseProxyAccessRestrictionsModel{}.TFType().AttrTypes),
+		}
+		d := reverseProxyServiceAPIToTerraform(ctx, &svcPop, &out)
+		if d.HasError() {
+			t.Fatalf("Expected no error diagnostics, found %d errors", d.ErrorsCount())
+		}
+		if out.AccessRestrictions.IsNull() {
+			t.Fatal("access_restrictions should materialize when the API returns values")
+		}
+		attrs := out.AccessRestrictions.Attributes()
+		got, ok := attrs["allowed_cidrs"].(types.List)
+		if !ok || got.IsNull() {
+			t.Fatalf("allowed_cidrs should be a populated list, got %v (%T)", attrs["allowed_cidrs"], attrs["allowed_cidrs"])
+		}
+		want := types.ListValueMust(types.StringType, []attr.Value{types.StringValue("10.0.0.0/8")})
+		if !got.Equal(want) {
+			t.Errorf("allowed_cidrs = %v, want %v", got, want)
+		}
+	})
+}
+
+// Test_reverseProxyServiceAPIToTerraform_omittedRestrictionLists covers the shape each
+// restriction list takes when the API leaves it out, which it does for every empty list.
+func Test_reverseProxyServiceAPIToTerraform_omittedRestrictionLists(t *testing.T) {
+	ctx := context.Background()
+	attrTypes := ReverseProxyAccessRestrictionsModel{}.TFType().AttrTypes
+	names := []string{"allowed_cidrs", "blocked_cidrs", "allowed_countries", "blocked_countries"}
+
+	null := types.ListNull(types.StringType)
+	unknown := types.ListUnknown(types.StringType)
+	list := func(values ...string) types.List {
+		elems := make([]attr.Value, 0, len(values))
+		for _, v := range values {
+			elems = append(elems, types.StringValue(v))
+		}
+		return types.ListValueMust(types.StringType, elems)
+	}
+	// restrictions builds the object with every list null except the ones in set.
+	restrictions := func(set map[string]types.List) types.Object {
+		attrs := make(map[string]attr.Value, len(names))
+		for _, name := range names {
+			attrs[name] = null
+			if l, ok := set[name]; ok {
+				attrs[name] = l
+			}
+		}
+		return types.ObjectValueMust(attrTypes, attrs)
+	}
+
+	type testCase struct {
+		name  string
+		prior types.Object
+		api   *api.AccessRestrictions
+		want  types.Object
+	}
+	cases := []testCase{
+		{
+			name:  "empty object",
+			prior: restrictions(nil),
+			want:  restrictions(nil),
+		},
+		{
+			name:  "every list explicitly empty",
+			prior: restrictions(map[string]types.List{"allowed_cidrs": list(), "blocked_cidrs": list(), "allowed_countries": list(), "blocked_countries": list()}),
+			want:  restrictions(map[string]types.List{"allowed_cidrs": list(), "blocked_cidrs": list(), "allowed_countries": list(), "blocked_countries": list()}),
+		},
+		{
+			name:  "explicit empty list next to a populated one",
+			prior: restrictions(map[string]types.List{"allowed_cidrs": list(), "blocked_cidrs": list("192.168.0.0/16")}),
+			api:   &api.AccessRestrictions{BlockedCidrs: &[]string{"192.168.0.0/16"}},
+			want:  restrictions(map[string]types.List{"allowed_cidrs": list(), "blocked_cidrs": list("192.168.0.0/16")}),
+		},
+		{
+			// The configured value must not survive in state, or the removal never
+			// shows up as drift.
+			name:  "only populated list cleared outside Terraform",
+			prior: restrictions(map[string]types.List{"allowed_cidrs": list("10.0.0.0/8")}),
+			want:  restrictions(nil),
+		},
+		{
+			name:  "one of two populated lists cleared outside Terraform",
+			prior: restrictions(map[string]types.List{"allowed_cidrs": list("10.0.0.0/8"), "blocked_cidrs": list("192.168.0.0/16")}),
+			api:   &api.AccessRestrictions{BlockedCidrs: &[]string{"192.168.0.0/16"}},
+			want:  restrictions(map[string]types.List{"blocked_cidrs": list("192.168.0.0/16")}),
+		},
+		{
+			// State written after apply has to be wholly known.
+			name:  "unknown list",
+			prior: restrictions(map[string]types.List{"allowed_cidrs": unknown}),
+			want:  restrictions(nil),
+		},
+		{
+			name:  "unknown object",
+			prior: types.ObjectUnknown(attrTypes),
+			want:  types.ObjectNull(attrTypes),
+		},
+		{
+			// An import starts from an ID alone, so there is no shape to preserve.
+			name:  "import",
+			prior: types.ObjectNull(attrTypes),
+			want:  types.ObjectNull(attrTypes),
+		},
+	}
+	for _, name := range names {
+		only := map[string]types.List{name: list()}
+		cases = append(cases, testCase{
+			name:  "explicit empty " + name,
+			prior: restrictions(only),
+			want:  restrictions(only),
+		})
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out := ReverseProxyServiceModel{AccessRestrictions: c.prior}
+			d := reverseProxyServiceAPIToTerraform(ctx, &api.Service{Id: "svc", AccessRestrictions: c.api}, &out)
+			if d.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", d)
+			}
+			if !out.AccessRestrictions.Equal(c.want) {
+				t.Errorf("access_restrictions = %v, want %v", out.AccessRestrictions, c.want)
+			}
+		})
+	}
+}
