@@ -738,6 +738,16 @@ func reverseProxyServiceAPIToTerraform(ctx context.Context, svc *api.Service, da
 		}
 		data.AccessRestrictions, d = types.ObjectValueFrom(ctx, ReverseProxyAccessRestrictionsModel{}.TFType().AttrTypes, arModel)
 		ret.Append(d...)
+	} else if !data.AccessRestrictions.IsNull() && !data.AccessRestrictions.IsUnknown() {
+		// Config set access_restrictions to an empty object; the API omits it because every
+		// sub-field is zero-valued. Preserve the empty-object shape so plan and state agree.
+		data.AccessRestrictions, d = types.ObjectValueFrom(ctx, ReverseProxyAccessRestrictionsModel{}.TFType().AttrTypes, ReverseProxyAccessRestrictionsModel{
+			AllowedCidrs:     types.ListNull(types.StringType),
+			BlockedCidrs:     types.ListNull(types.StringType),
+			AllowedCountries: types.ListNull(types.StringType),
+			BlockedCountries: types.ListNull(types.StringType),
+		})
+		ret.Append(d...)
 	} else {
 		data.AccessRestrictions = types.ObjectNull(ReverseProxyAccessRestrictionsModel{}.TFType().AttrTypes)
 	}
