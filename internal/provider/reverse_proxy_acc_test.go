@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -146,6 +147,21 @@ func Test_ReverseProxyService_DataSource(t *testing.T) {
 					resource.TestCheckResourceAttr(dsNameFull, "targets.0.protocol", "http"),
 					resource.TestCheckResourceAttrSet(dsNameFull, "id"),
 					resource.TestCheckResourceAttrSet(dsNameFull, "auth.%"),
+					func(s *terraform.State) error {
+						attrs := s.RootModule().Resources[dsNameFull].Primary.Attributes
+						svc, err := testClient().ReverseProxyServices.Get(context.Background(), attrs["id"])
+						if err != nil {
+							return fmt.Errorf("get service: %w", err)
+						}
+						if svc.AccessRestrictions == nil || svc.AccessRestrictions.CrowdsecMode == nil {
+							return errors.New("server has no crowdsec_mode")
+						}
+						want, got := string(*svc.AccessRestrictions.CrowdsecMode), attrs["access_restrictions.crowdsec_mode"]
+						if want != "observe" || got != want {
+							return fmt.Errorf("crowdsec_mode: server %q, data source %q", want, got)
+						}
+						return nil
+					},
 				),
 			},
 		},
@@ -536,6 +552,10 @@ resource "netbird_reverse_proxy_service" "test" {
       enabled = true
     }
   }
+
+  access_restrictions = {
+    crowdsec_mode = "observe"
+  }
 }
 
 data "netbird_reverse_proxy_service" "lookup" {
@@ -891,6 +911,12 @@ func Test_ReverseProxyService_CrowdsecMode(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("get service: %w", err)
 			}
+			if want == "" {
+				if svc.AccessRestrictions != nil {
+					return fmt.Errorf("expected no access restrictions, got %+v", *svc.AccessRestrictions)
+				}
+				return nil
+			}
 			if svc.AccessRestrictions == nil || svc.AccessRestrictions.CrowdsecMode == nil {
 				return fmt.Errorf("expected crowdsec_mode %q, got none", want)
 			}
@@ -914,10 +940,19 @@ func Test_ReverseProxyService_CrowdsecMode(t *testing.T) {
 				),
 			},
 			{
-				Config: testReverseProxyServiceCrowdsecMode(rName, domain, peerID, "enforce"),
+				Config:           testReverseProxyServiceCrowdsecMode(rName, domain, peerID, "enforce"),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(rNameFull, "access_restrictions.crowdsec_mode", "enforce"),
 					checkServerMode("enforce"),
+				),
+			},
+			{
+				Config:           testReverseProxyServiceCrowdsecMode(rName, domain, peerID, "off"),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "access_restrictions.crowdsec_mode", "off"),
+					checkServerMode("off"),
 				),
 			},
 			{
@@ -926,11 +961,28 @@ func Test_ReverseProxyService_CrowdsecMode(t *testing.T) {
 				ImportStateVerify:       true,
 				ImportStateVerifyIgnore: []string{"auth.password_auth.password"},
 			},
+			{
+				// Dropping the block when the mode was its only member must
+				// clear the mode on the server too.
+				Config:           testReverseProxyServiceCrowdsecMode(rName, domain, peerID, ""),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(rNameFull, "access_restrictions.crowdsec_mode"),
+					checkServerMode(""),
+				),
+			},
 		},
 	})
 }
 
 func testReverseProxyServiceCrowdsecMode(rName, domain, peerID, mode string) string {
+	var restrictions string
+	if mode != "" {
+		restrictions = fmt.Sprintf(`
+  access_restrictions = {
+    crowdsec_mode = %q
+  }`, mode)
+	}
 	return fmt.Sprintf(`
 resource "netbird_reverse_proxy_service" "%s" {
   name   = %q
@@ -949,11 +1001,8 @@ resource "netbird_reverse_proxy_service" "%s" {
       password = "crowdsec-test"
     }
   }
-
-  access_restrictions = {
-    crowdsec_mode = %q
-  }
-}`, rName, rName, domain, peerID, mode)
+%s
+}`, rName, rName, domain, peerID, restrictions)
 }
 
 func testReverseProxyServiceHeaderAuth(rName, domain, peerID, header, value string) string {

@@ -447,7 +447,7 @@ func (r *ReverseProxyService) Schema(ctx context.Context, req resource.SchemaReq
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"crowdsec_mode": schema.StringAttribute{
-						MarkdownDescription: "CrowdSec IP reputation mode: `enforce` blocks flagged clients, `observe` only reports them, `off` disables the check. Takes effect only on proxy clusters that support CrowdSec.",
+						MarkdownDescription: "CrowdSec IP reputation mode: `enforce` blocks flagged clients, `observe` only reports them, `off` disables the check. Requires a proxy cluster with CrowdSec configured: without a working bouncer `enforce` denies all requests, while `observe` lets them through.",
 						Optional:            true,
 						Validators:          []validator.String{stringvalidator.OneOf("enforce", "observe", "off")},
 					},

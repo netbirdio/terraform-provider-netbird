@@ -115,7 +115,8 @@ resource "netbird_reverse_proxy_service" "api_gateway" {
   access_restrictions = {
     allowed_countries = ["US", "DE", "GB"]
     blocked_cidrs     = ["192.168.0.0/16"]
-    crowdsec_mode     = "enforce"
+    # "enforce" needs CrowdSec on the proxy cluster, else all requests are denied
+    crowdsec_mode = "enforce"
   }
 }
 
@@ -274,4 +275,4 @@ Optional:
 - `allowed_countries` (List of String) ISO 3166-1 alpha-2 country codes to allow
 - `blocked_cidrs` (List of String) CIDR blocklist
 - `blocked_countries` (List of String) ISO 3166-1 alpha-2 country codes to block
-- `crowdsec_mode` (String) CrowdSec IP reputation mode: `enforce` blocks flagged clients, `observe` only reports them, `off` disables the check. Takes effect only on proxy clusters that support CrowdSec.
+- `crowdsec_mode` (String) CrowdSec IP reputation mode: `enforce` blocks flagged clients, `observe` only reports them, `off` disables the check. Requires a proxy cluster with CrowdSec configured: without a working bouncer `enforce` denies all requests, while `observe` lets them through.
