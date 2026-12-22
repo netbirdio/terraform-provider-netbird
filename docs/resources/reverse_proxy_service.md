@@ -275,4 +275,4 @@ Optional:
 - `allowed_countries` (List of String) ISO 3166-1 alpha-2 country codes to allow
 - `blocked_cidrs` (List of String) CIDR blocklist
 - `blocked_countries` (List of String) ISO 3166-1 alpha-2 country codes to block
-- `crowdsec_mode` (String) CrowdSec IP reputation mode: `enforce` blocks flagged clients, `observe` only reports them, `off` disables the check. Requires a proxy cluster with CrowdSec configured: without a working bouncer `enforce` denies all requests, while `observe` lets them through.
+- `crowdsec_mode` (String) CrowdSec IP reputation mode: `enforce` blocks flagged clients, `observe` only reports them, `off` disables the check. The mode can be set on any cluster, but the check itself needs a proxy cluster with CrowdSec configured: without a working bouncer `enforce` denies all requests, while `observe` lets them through.
