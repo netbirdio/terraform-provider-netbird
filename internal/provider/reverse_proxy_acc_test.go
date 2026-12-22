@@ -4,7 +4,9 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -634,6 +636,48 @@ func Test_ReverseProxyService_ClusterTarget(t *testing.T) {
 	rName := "s" + acctest.RandStringFromCharSet(8, acctest.CharSetAlpha)
 	domain := rName + "." + cluster.Address
 	rNameFull := "netbird_reverse_proxy_service." + rName
+	dsNameFull := "data.netbird_reverse_proxy_service.lookup"
+
+	checkServer := func(wantPort int) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			id := s.RootModule().Resources[rNameFull].Primary.Attributes["id"]
+			svc, err := testClient().ReverseProxyServices.Get(context.Background(), id)
+			if err != nil {
+				return fmt.Errorf("get service: %w", err)
+			}
+			if len(svc.Targets) != 1 {
+				return fmt.Errorf("expected 1 target, got %d", len(svc.Targets))
+			}
+			target := svc.Targets[0]
+			if target.TargetType != "cluster" {
+				return fmt.Errorf("expected target type cluster, got %s", target.TargetType)
+			}
+			if target.Port != wantPort {
+				return fmt.Errorf("expected port %d, got %d", wantPort, target.Port)
+			}
+			if target.Options == nil || target.Options.DirectUpstream == nil || !*target.Options.DirectUpstream {
+				return errors.New("expected direct_upstream to be true")
+			}
+			return nil
+		}
+	}
+
+	checks := func(wantPort int) resource.TestCheckFunc {
+		port := strconv.Itoa(wantPort)
+		return resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckResourceAttrSet(rNameFull, "id"),
+			resource.TestCheckResourceAttr(rNameFull, "targets.#", "1"),
+			resource.TestCheckResourceAttr(rNameFull, "targets.0.target_type", "cluster"),
+			resource.TestCheckResourceAttr(rNameFull, "targets.0.target_id", cluster.Address),
+			resource.TestCheckResourceAttr(rNameFull, "targets.0.host", "localhost"),
+			resource.TestCheckResourceAttr(rNameFull, "targets.0.port", port),
+			resource.TestCheckResourceAttr(rNameFull, "targets.0.options.direct_upstream", "true"),
+			resource.TestCheckResourceAttr(dsNameFull, "targets.0.target_type", "cluster"),
+			resource.TestCheckResourceAttr(dsNameFull, "targets.0.port", port),
+			resource.TestCheckResourceAttr(dsNameFull, "targets.0.options.direct_upstream", "true"),
+			checkServer(wantPort),
+		)
+	}
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testEnsureManagementRunning(t) },
@@ -641,33 +685,13 @@ func Test_ReverseProxyService_ClusterTarget(t *testing.T) {
 		CheckDestroy:             testReverseProxyServiceDestroyed(rName),
 		Steps: []resource.TestStep{
 			{
-				Config: testReverseProxyServiceClusterTarget(rName, domain, cluster.Address),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttrSet(rNameFull, "id"),
-					resource.TestCheckResourceAttr(rNameFull, "targets.#", "1"),
-					resource.TestCheckResourceAttr(rNameFull, "targets.0.target_type", "cluster"),
-					resource.TestCheckResourceAttr(rNameFull, "targets.0.target_id", cluster.Address),
-					resource.TestCheckResourceAttr(rNameFull, "targets.0.host", "localhost"),
-					resource.TestCheckResourceAttr(rNameFull, "targets.0.options.direct_upstream", "true"),
-					func(s *terraform.State) error {
-						id := s.RootModule().Resources[rNameFull].Primary.Attributes["id"]
-						svc, err := testClient().ReverseProxyServices.Get(context.Background(), id)
-						if err != nil {
-							return fmt.Errorf("get service: %w", err)
-						}
-						if len(svc.Targets) != 1 {
-							return fmt.Errorf("expected 1 target, got %d", len(svc.Targets))
-						}
-						target := svc.Targets[0]
-						if target.TargetType != "cluster" {
-							return fmt.Errorf("expected target type cluster, got %s", target.TargetType)
-						}
-						if target.Options == nil || target.Options.DirectUpstream == nil || !*target.Options.DirectUpstream {
-							return fmt.Errorf("expected direct_upstream to be true")
-						}
-						return nil
-					},
-				),
+				Config: testReverseProxyServiceClusterTarget(rName, domain, cluster.Address, 3000),
+				Check:  checks(3000),
+			},
+			{
+				Config:           testReverseProxyServiceClusterTarget(rName, domain, cluster.Address, 3001),
+				ConfigPlanChecks: updatesInPlace(rNameFull),
+				Check:            checks(3001),
 			},
 			{
 				ResourceName:            rNameFull,
@@ -681,7 +705,7 @@ func Test_ReverseProxyService_ClusterTarget(t *testing.T) {
 
 // The server rejects loopback IPs as a direct upstream host, so the target
 // uses a name.
-func testReverseProxyServiceClusterTarget(rName, domain, clusterAddress string) string {
+func testReverseProxyServiceClusterTarget(rName, domain, clusterAddress string, port int) string {
 	return fmt.Sprintf(`
 resource "netbird_reverse_proxy_service" "%s" {
   name   = %q
@@ -691,7 +715,7 @@ resource "netbird_reverse_proxy_service" "%s" {
     target_id   = %q
     target_type = "cluster"
     host        = "localhost"
-    port        = 3000
+    port        = %d
     protocol    = "http"
 
     options = {
@@ -705,7 +729,11 @@ resource "netbird_reverse_proxy_service" "%s" {
       password = "cluster-test"
     }
   }
-}`, rName, rName, domain, clusterAddress)
+}
+
+data "netbird_reverse_proxy_service" "lookup" {
+  name = netbird_reverse_proxy_service.%s.name
+}`, rName, rName, domain, clusterAddress, port, rName)
 }
 
 func Test_ReverseProxyService_TCPMode(t *testing.T) {
