@@ -38,6 +38,7 @@ resource "netbird_peer" "example" {
 
 - `approval_required` (Boolean) Indicates whether peer needs approval
 - `inactivity_expiration_enabled` (Boolean) Enable inactivity expiration for peer
+- `ip` (String) IPv4 address in the NetBird network. Omit to keep the peer's current address.
 - `login_expiration_enabled` (Boolean) Indicates whether login expiration is enabled for peer
 - `name` (String) Peer Name
 - `ssh_enabled` (Boolean) Enable SSH to Peer
@@ -53,7 +54,6 @@ resource "netbird_peer" "example" {
 - `geoname_id` (Number) Peer Location ID
 - `groups` (List of String) Peer groups
 - `hostname` (String) Peer's HOSTNAME
-- `ip` (String) Peer  IP
 - `kernel_version` (String) Peer Kernel Version
 - `last_login` (String) Time of peer last login
 - `last_seen` (String) Peer Last Seen timedate
