@@ -86,7 +86,8 @@ func (r *Peer) Schema(ctx context.Context, req resource.SchemaRequest, resp *res
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"ip": schema.StringAttribute{
-				MarkdownDescription: "Peer  IP",
+				MarkdownDescription: "IPv4 address in the NetBird network. Omit to keep the peer's current address.",
+				Optional:            true,
 				Computed:            true,
 			},
 			"connection_ip": schema.StringAttribute{
@@ -273,6 +274,10 @@ func (r *Peer) Create(ctx context.Context, req resource.CreateRequest, resp *res
 		SshEnabled:                  peer.SshEnabled,
 	}
 	updateRequired := false
+	if !data.Ip.IsUnknown() && !data.Ip.IsNull() && data.Ip.ValueString() != peer.Ip {
+		updateRequest.Ip = data.Ip.ValueStringPointer()
+		updateRequired = true
+	}
 	if !data.ApprovalRequired.IsUnknown() && data.ApprovalRequired.ValueBool() != peer.ApprovalRequired {
 		updateRequest.ApprovalRequired = data.ApprovalRequired.ValueBoolPointer()
 		updateRequired = true
@@ -359,7 +364,20 @@ func (r *Peer) Update(ctx context.Context, req resource.UpdateRequest, resp *res
 		return
 	}
 
+	var priorIP types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("ip"), &priorIP)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// An omitted address can be unknown or carried forward from state.
+	var ip *string
+	if !data.Ip.IsUnknown() && !data.Ip.Equal(priorIP) {
+		ip = data.Ip.ValueStringPointer()
+	}
+
 	peer, err := r.client.Peers.Update(ctx, data.Id.ValueString(), api.PeerRequest{
+		Ip:                          ip,
 		ApprovalRequired:            data.ApprovalRequired.ValueBoolPointer(),
 		InactivityExpirationEnabled: data.InactivityExpirationEnabled.ValueBool(),
 		LoginExpirationEnabled:      data.LoginExpirationEnabled.ValueBool(),

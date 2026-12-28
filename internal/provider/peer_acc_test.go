@@ -5,6 +5,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -83,36 +84,67 @@ func Test_Peer_Update(t *testing.T) {
 	testE2E(t)
 	rName := "p" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
 	rNameFull := "netbird_peer." + rName
+	peerID := testPeerID(t, "peer4")
+	peer, err := testClient().Peers.Get(t.Context(), peerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers, err := testClient().Peers.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[string]bool{}
+	for _, p := range peers {
+		used[p.Ip] = true
+	}
+	// Pick two free addresses in the fixture's subnet, excluding its current IP.
+	prefix := peer.Ip[:strings.LastIndex(peer.Ip, ".")+1]
+	var ips []string
+	for i := 200; len(ips) < 2 && i < 255; i++ {
+		if ip := fmt.Sprintf("%s%d", prefix, i); !used[ip] {
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) < 2 {
+		t.Fatal("need two unused peer addresses")
+	}
+	step := func(name, wantIP string, configureIP bool) resource.TestStep {
+		var ip string
+		if configureIP {
+			ip = fmt.Sprintf("ip = %q", wantIP)
+		}
+		return resource.TestStep{
+			Config: fmt.Sprintf(`resource "netbird_peer" "%s" {
+				id = %q
+				name = %q
+				%s
+			}`, rName, peerID, name, ip),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(rNameFull, "id", peerID),
+				resource.TestCheckResourceAttr(rNameFull, "name", name),
+				resource.TestCheckResourceAttr(rNameFull, "ip", wantIP),
+				func(*terraform.State) error {
+					got, err := testClient().Peers.Get(t.Context(), peerID)
+					if err != nil {
+						return err
+					}
+					if got.Name != name || got.Ip != wantIP {
+						return fmt.Errorf("management returned %s (%s), want %s (%s)", got.Name, got.Ip, name, wantIP)
+					}
+					return nil
+				},
+			),
+		}
+	}
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testEnsureManagementRunning(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testCheckGone(testClient().Peers.Get, &peerID),
 		Steps: []resource.TestStep{
-			{
-				ResourceName: rName,
-				Config:       testPeerResource(rName, testPeerID(t, "peer4"), "meow"),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttrSet(rNameFull, "id"),
-				),
-			},
-			{
-				ResourceName: rName,
-				Config:       testPeerResource(rName, testPeerID(t, "peer4"), rName),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttrSet(rNameFull, "id"),
-					resource.TestCheckResourceAttr(rNameFull, "name", rName),
-					func(s *terraform.State) error {
-						pID := s.RootModule().Resources[rNameFull].Primary.Attributes["id"]
-						peer, err := testClient().Peers.Get(context.Background(), pID)
-						if err != nil {
-							return err
-						}
-						if peer.Name != rName {
-							return fmt.Errorf("Peer name mismatch, expected %s, found %s on management server", rName, peer.Name)
-						}
-						return nil
-					},
-				),
-			},
+			step(peer.Name, ips[0], true),
+			step(peer.Name, ips[1], true),
+			step(rName, ips[1], false),
+			{ResourceName: rNameFull, ImportState: true, ImportStateVerify: true},
 		},
 	})
 }
