@@ -13,7 +13,10 @@ import (
 )
 
 func Test_Peer_Create(t *testing.T) {
-	testE2E(t)
+	env := testE2E(t)
+	peerID := testPeerID(t, "peer3")
+	testEnableIPv6Overlay(t, env.AccountID)
+	ipv6 := testPeerIPv6(t, peerID)
 	rName := "p" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
 	rNameFull := "netbird_peer." + rName
 	resource.Test(t, resource.TestCase{
@@ -22,8 +25,9 @@ func Test_Peer_Create(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				ResourceName: rName,
-				Config:       testPeerResource(rName, testPeerID(t, "peer3"), rName),
+				Config:       testPeerResource(rName, peerID, rName),
 				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "ipv6", ipv6),
 					resource.TestCheckResourceAttrSet(rNameFull, "id"),
 					resource.TestCheckResourceAttr(rNameFull, "name", rName),
 					func(s *terraform.State) error {

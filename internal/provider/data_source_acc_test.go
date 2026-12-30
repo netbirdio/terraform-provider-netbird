@@ -171,10 +171,12 @@ func Test_AccountSettings_DataSource(t *testing.T) {
 }
 
 func Test_Peer_DataSource(t *testing.T) {
-	testE2E(t)
+	env := testE2E(t)
 	// A peer is registered by an agent rather than created by Terraform, so this
 	// reads one of the shared fixtures directly instead of creating anything.
 	peerID := testPeerID(t, "peer1")
+	testEnableIPv6Overlay(t, env.AccountID)
+	ipv6 := testPeerIPv6(t, peerID)
 	dsCase(t, fmt.Sprintf(`
 data "netbird_peer" "p" {
   id = %q
@@ -184,6 +186,7 @@ data "netbird_peer" "p" {
 		resource.TestCheckResourceAttr("data.netbird_peer.p", "name", "peer1"),
 		resource.TestCheckResourceAttrSet("data.netbird_peer.p", "os"),
 		resource.TestCheckResourceAttrSet("data.netbird_peer.p", "ip"),
+		resource.TestCheckResourceAttr("data.netbird_peer.p", "ipv6", ipv6),
 	))
 }
 
