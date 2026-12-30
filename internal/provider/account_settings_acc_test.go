@@ -235,6 +235,31 @@ func Test_Account_IPv6Overlay(t *testing.T) {
 				Destroy: false,
 			},
 			{
+				// Several groups, read back through the data source as well. The
+				// configured list is sorted so that it matches the order an
+				// import and the data source report.
+				Config: testAccountResourceWithIPv6Groups(rName, gName, "fd00:1234:5678:9::/80",
+					fmt.Sprintf("sort([netbird_group.%s.id, %q])", gName, e2eGroupAllID())) + fmt.Sprintf(`
+
+data "netbird_account_settings" "current" {
+	depends_on = [netbird_account_settings.%s]
+}`, rName),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(rNameFull, "ipv6_enabled_groups.#", "2"),
+					resource.TestCheckResourceAttrPair("data.netbird_account_settings.current", "network_range_v6", rNameFull, "network_range_v6"),
+					resource.TestCheckResourceAttrPair("data.netbird_account_settings.current", "ipv6_enabled_groups.#", rNameFull, "ipv6_enabled_groups.#"),
+					resource.TestCheckResourceAttrPair("data.netbird_account_settings.current", "ipv6_enabled_groups.0", rNameFull, "ipv6_enabled_groups.0"),
+					resource.TestCheckResourceAttrPair("data.netbird_account_settings.current", "ipv6_enabled_groups.1", rNameFull, "ipv6_enabled_groups.1"),
+					testCheckAccountIPv6(env.AccountID, "fd00:1234:5678:9::/80", 2),
+				),
+				Destroy: false,
+			},
+			{
+				ResourceName:      rNameFull,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
 				// Emptying the group list turns the overlay off without clearing the range.
 				Config: testAccountResourceWithIPv6Groups(rName, gName, "fd00:1234:5678:9::/80", "[]"),
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -308,6 +333,40 @@ func Test_Account_IPv6SurvivesUnrelatedUpdate(t *testing.T) {
 			},
 		},
 	})
+}
+
+// testEnableIPv6Overlay turns the IPv6 overlay on for the All group, so that the
+// agent fixtures get an address, and puts the account back afterwards.
+func testEnableIPv6Overlay(t *testing.T, accountID string) {
+	t.Helper()
+	settings, err := testAccountSettings(accountID)
+	if err != nil {
+		t.Fatalf("read the account settings: %v", err)
+	}
+	original := settings
+	t.Cleanup(func() {
+		if _, err := testClient().Accounts.Update(context.Background(), accountID, api.AccountRequest{Settings: original}); err != nil {
+			t.Errorf("restore the ipv6 settings: %v", err)
+		}
+	})
+	settings.Ipv6EnabledGroups = &[]string{e2eGroupAllID()}
+	if _, err := testClient().Accounts.Update(context.Background(), accountID, api.AccountRequest{Settings: settings}); err != nil {
+		t.Fatalf("enable ipv6: %v", err)
+	}
+}
+
+// testPeerIPv6 returns the IPv6 overlay address management holds for the peer.
+func testPeerIPv6(t *testing.T, peerID string) string {
+	t.Helper()
+	peer, err := testClient().Peers.Get(context.Background(), peerID)
+	if err != nil {
+		t.Fatalf("get peer: %v", err)
+	}
+	address := valOr(peer.Ipv6, "")
+	if address == "" {
+		t.Fatalf("peer %s has no ipv6 address with the overlay enabled", peerID)
+	}
+	return address
 }
 
 // testCheckAccountIPv6 asserts the overlay settings management actually stored,
